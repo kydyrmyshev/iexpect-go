@@ -25,6 +25,8 @@ func TestDatabasesResolve(t *testing.T) {
 databases:
   main: { driver: postgresql, dsn: "postgres://local/app" }
   audit: { dsn: "postgres://local/audit" }
+  my: { driver: MariaDB, dsn: "u:p@tcp(localhost)/app" }
+  ms: { driver: sqlserver, dsn: "sqlserver://localhost" }
 envs:
   local: {}
   staging:
@@ -40,6 +42,9 @@ envs:
 	}
 	if got := r.Databases["audit"]; got.Driver != "postgres" {
 		t.Fatalf("driver default: %+v", got)
+	}
+	if my, ms := r.Databases["my"].Driver, r.Databases["ms"].Driver; my != "mysql" || ms != "mssql" {
+		t.Fatalf("driver synonyms: %q, %q", my, ms)
 	}
 
 	r, err = c.Resolve("staging")

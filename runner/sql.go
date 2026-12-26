@@ -11,7 +11,9 @@ import (
 	"sync"
 	"time"
 
-	_ "github.com/jackc/pgx/v5/stdlib" // драйвер "pgx" для database/sql
+	"github.com/go-sql-driver/mysql"
+	_ "github.com/jackc/pgx/v5/stdlib"      // драйвер "pgx" для database/sql
+	mssql "github.com/microsoft/go-mssqldb" // и драйвер "sqlserver" для database/sql
 
 	"github.com/kydyrmyshev/iexpect-go/spec"
 	"github.com/kydyrmyshev/iexpect-go/vars"
@@ -19,12 +21,35 @@ import (
 
 // DB — подключение к базе для sql-шагов. DSN может содержать ${env.X}.
 type DB struct {
-	Driver string // "postgres"
+	Driver string // "postgres", "mysql" или "mssql"
 	DSN    string
 }
 
-// sqlDriverNames — имя драйвера database/sql для каждого поддерживаемого Driver.
-var sqlDriverNames = map[string]string{"postgres": "pgx"}
+// openDB создаёт пул для драйвера (каноничное имя из config.Drivers).
+func openDB(driver, dsn string) (*sql.DB, error) {
+	switch driver {
+	case "postgres":
+		return sql.Open("pgx", dsn)
+	case "mssql":
+		return sql.Open("sqlserver", dsn)
+	case "mysql":
+		if strings.HasPrefix(dsn, "mysql://") {
+			return nil, fmt.Errorf("dsn: mysql:// URLs are not supported, use user:password@tcp(host:3306)/dbname")
+		}
+		cfg, err := mysql.ParseDSN(dsn)
+		if err != nil {
+			return nil, err
+		}
+		cfg.ParseTime = true // иначе DATETIME придёт текстом, а не временем
+		conn, err := mysql.NewConnector(cfg)
+		if err != nil {
+			return nil, err
+		}
+		return sql.OpenDB(conn), nil
+	default:
+		return nil, fmt.Errorf("unsupported driver %q", driver)
+	}
+}
 
 // pools — открытые подключения, общие для всех файлов прогона.
 // Открываются лениво: если sql-шагов нет, к базе никто не подключается.
@@ -71,15 +96,11 @@ func (r *Runner) dbFor(vc *vars.Context, name string) (*sql.DB, string, error) {
 	if db, ok := r.pools.dbs[name]; ok {
 		return db, name, nil
 	}
-	driver, ok := sqlDriverNames[cfg.Driver]
-	if !ok {
-		return nil, name, fmt.Errorf("database %s: unsupported driver %q", name, cfg.Driver)
-	}
 	dsn, err := vc.Text(cfg.DSN)
 	if err != nil {
 		return nil, name, fmt.Errorf("database %s: dsn: %v", name, err)
 	}
-	db, err := sql.Open(driver, dsn)
+	db, err := openDB(cfg.Driver, dsn)
 	if err != nil {
 		return nil, name, fmt.Errorf("database %s: %v", name, err)
 	}
@@ -157,7 +178,7 @@ func (r *Runner) runSQL(ctx context.Context, vc *vars.Context, step *spec.Step) 
 		return sr
 	}
 	defer rows.Close()
-	list, err := readRows(rows)
+	list, err := readResult(rows)
 	sr.Duration = time.Since(start)
 	if err != nil {
 		sr.fail("sql: %v", err)
@@ -197,6 +218,31 @@ func sqlArg(v any) any {
 		return string(raw)
 	default:
 		return v
+	}
+}
+
+// readResult возвращает строки первого набора с колонками: в пакете
+// "INSERT …; SELECT …" у INSERT колонок нет. Остальные наборы дочитываются,
+// чтобы не потерять ошибки следующих команд пакета.
+func readResult(rows *sql.Rows) ([]map[string]any, error) {
+	out := []map[string]any{}
+	found := false
+	for {
+		if !found {
+			cols, err := rows.Columns()
+			if err != nil {
+				return nil, err
+			}
+			if len(cols) > 0 {
+				found = true
+				if out, err = readRows(rows); err != nil {
+					return nil, err
+				}
+			}
+		}
+		if !rows.NextResultSet() {
+			return out, rows.Err()
+		}
 	}
 }
 
@@ -242,15 +288,36 @@ func sqlValue(v any, dbType string) any {
 	case int16:
 		return float64(t)
 	case float32:
-		return float64(t)
-	case float64, bool:
+		return widen(t)
+	case float64:
+		if dbType == "REAL" || dbType == "FLOAT4" { // драйверы MS SQL и Postgres уже расширили float32
+			return widen(float32(t))
+		}
+		return t
+	case bool:
 		return t
 	case time.Time:
-		if dbType == "DATE" {
+		switch dbType {
+		case "DATE":
 			return t.Format("2006-01-02")
+		case "TIME": // MS SQL
+			return t.Format("15:04:05.999999999")
 		}
 		return t.Format(time.RFC3339Nano)
 	case []byte:
+		switch dbType {
+		case "UNIQUEIDENTIFIER": // MS SQL хранит первые три группы в обратном порядке байт
+			var id mssql.UniqueIdentifier
+			if id.Scan(t) == nil {
+				return strings.ToLower(id.String())
+			}
+		case "BIT": // MySQL: BIT(n) — до 8 байт, старший первым
+			var n uint64
+			for _, b := range t {
+				n = n<<8 | uint64(b)
+			}
+			return float64(n)
+		}
 		return sqlText(string(t), dbType)
 	case string:
 		return sqlText(t, dbType)
@@ -270,6 +337,12 @@ func sqlValue(v any, dbType string) any {
 	}
 }
 
+// widen переводит float32 в float64 через текст: float64(float32(1.1)) дал бы 1.10000002384.
+func widen(f float32) float64 {
+	out, _ := strconv.ParseFloat(strconv.FormatFloat(float64(f), 'g', -1, 32), 64)
+	return out
+}
+
 func sqlText(s, dbType string) any {
 	switch dbType {
 	case "JSON", "JSONB":
@@ -277,7 +350,7 @@ func sqlText(s, dbType string) any {
 		if json.Unmarshal([]byte(s), &out) == nil {
 			return out
 		}
-	case "NUMERIC", "DECIMAL":
+	case "NUMERIC", "DECIMAL", "MONEY", "SMALLMONEY":
 		if f, err := strconv.ParseFloat(s, 64); err == nil {
 			return f
 		}

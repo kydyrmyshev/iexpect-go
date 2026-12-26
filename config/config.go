@@ -9,7 +9,7 @@
 //	  runTag: autotest
 //	databases:
 //	  main:
-//	    driver: postgres
+//	    driver: postgres # или mysql, mssql
 //	    dsn: postgres://app:${env.DB_PASSWORD}@localhost:5432/app?sslmode=disable
 //	envs:
 //	  local:
@@ -65,7 +65,11 @@ type Database struct {
 }
 
 // Drivers — поддерживаемые драйверы (синонимы -> каноничное имя).
-var Drivers = map[string]string{"postgres": "postgres", "postgresql": "postgres", "pgx": "postgres"}
+var Drivers = map[string]string{
+	"postgres": "postgres", "postgresql": "postgres", "pgx": "postgres",
+	"mysql": "mysql", "mariadb": "mysql",
+	"mssql": "mssql", "sqlserver": "mssql",
+}
 
 // Resolved — итоговые настройки для выбранного окружения.
 type Resolved struct {
@@ -189,7 +193,7 @@ func (c *Config) resolveDatabases(env string) (map[string]Database, error) {
 		}
 		canon, ok := Drivers[strings.ToLower(db.Driver)]
 		if !ok {
-			return nil, fmt.Errorf("databases.%s: unknown driver %q (supported: postgres)", name, db.Driver)
+			return nil, fmt.Errorf("databases.%s: unknown driver %q (supported: postgres, mysql, mssql)", name, db.Driver)
 		}
 		db.Driver = canon
 		if strings.TrimSpace(db.DSN) == "" {
