@@ -29,15 +29,15 @@ cd examples
 
 ```bash
 go install github.com/kydyrmyshev/iexpect-go/cmd/iexpect@latest    # последняя версия
-go install github.com/kydyrmyshev/iexpect-go/cmd/iexpect@v0.4.1    # конкретная версия
-iexpect version                                                   # iexpect v0.4.1
+go install github.com/kydyrmyshev/iexpect-go/cmd/iexpect@v0.5.0    # конкретная версия
+iexpect version                                                   # iexpect v0.5.0
 ```
 
 Бинарник попадёт в `$(go env GOPATH)/bin`. Из клона: `go install ./cmd/iexpect`.
 Без Go — через Docker, см. [Docker-образ и шаблон для тестов](#docker-образ-и-шаблон-для-тестов).
 
 `iexpect version` показывает версию, подставленную при сборке (`make build VERSION=…`, Docker-образ),
-иначе — версию модуля Go (`go install …@v0.4.1`), а для локальной сборки — версию из git (`v0.0.0-…+dirty`).
+иначе — версию модуля Go (`go install …@v0.5.0`), а для локальной сборки — версию из git (`v0.0.0-…+dirty`).
 
 ## Команды
 
@@ -401,15 +401,15 @@ Dockerfile          образ xpat23/iexpect: сборка Go + python:3.13-alp
 Makefile, compose, тонкий Dockerfile для своих pip-пакетов, примеры тестов. Пользователь копирует шаблон один раз,
 а обновляется, меняя `IEXPECT_VERSION` в своём Makefile.
 
-Текущая версия — **v0.4.1**.
+Текущая версия — **v0.5.0**.
 
 Выпуск новой версии:
 
 ```bash
 make image VERSION=dev           # 1. локальная сборка под текущую платформу — проверить
 git commit -am "..." && git push # 2. изменения — в kydyrmyshev/iexpect-go
-make release VERSION=v0.4.2      # 3. go test, сборка amd64+arm64, push тегов образа v0.4.2 и latest (нужен docker login)
-git tag -a v0.4.2 -m "iexpect v0.4.2" && git push origin v0.4.2   # 4. git-тег = версия образа (для go install)
+make release VERSION=v0.5.1      # 3. go test, сборка amd64+arm64, push тегов образа v0.5.1 и latest (нужен docker login)
+git tag -a v0.5.1 -m "iexpect v0.5.1" && git push origin v0.5.1   # 4. git-тег = версия образа (для go install)
 ```
 
 5. В шаблоне `../iexpect`: поменять `IEXPECT_VERSION` в `Makefile` (и в примерах README), проверить `make test`,
@@ -425,6 +425,7 @@ git tag -a v0.4.2 -m "iexpect v0.4.2" && git push origin v0.4.2   # 4. git-те�
 
 | версия | что нового |
 |---|---|
+| v0.5.0 | драйверы MySQL/MariaDB и MS SQL Server для `sql`-шагов; `real` в PostgreSQL приходит без хвоста (`1.1`, а не `1.100000023841858`) |
 | v0.4.1 | исправлен вывод sql-шага без выбранной базы |
 | v0.4.0 | `sql`-шаги (PostgreSQL), `databases` в конфиге, `retry` для любых шагов |
 | v0.3.0 | первый Docker-образ `xpat23/iexpect` (amd64 + arm64, с Python); шаблон на готовом образе |
@@ -440,7 +441,7 @@ make vet                         # go vet ./...
 make build                       # bin/iexpect и bin/demoapi под текущую систему
 make demo                        # demoapi + examples/tests (PORT=18080 по умолчанию)
 make image                       # Docker-образ xpat23/iexpect:dev под текущую платформу
-make release VERSION=v0.4.2      # публикация образа в Docker Hub (amd64 + arm64)
+make release VERSION=v0.5.1      # публикация образа в Docker Hub (amd64 + arm64)
 make clean
 ```
 
