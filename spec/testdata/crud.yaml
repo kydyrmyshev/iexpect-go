@@ -1,0 +1,20 @@
+name: Category CRUD
+vars:
+  name: Food
+steps:
+  - name: create
+    request:
+      method: post
+      path: /categories
+      body:
+        name: ${name}
+    expect:
+      status: 201
+      body:
+        data.id: { $exists: true }
+    capture:
+      id: data.id
+
+  - name: delete
+    request: { method: DELETE, path: "/categories/${id}" }
+    expect: { status: 204 }

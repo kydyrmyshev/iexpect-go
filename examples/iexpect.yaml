@@ -1,0 +1,18 @@
+# Общий конфиг. Ищется в текущей папке автоматически, либо -config путь.
+defaultEnv: local
+timeout: 10s
+
+headers:
+  Accept: application/json
+  X-Request-Source: iexpect
+
+vars:
+  tag: autotest-${run.id}   # run.id уникален для каждого прогона
+
+envs:
+  local:
+    baseUrl: http://localhost:18080
+  staging:
+    baseUrl: https://staging.example.kg
+    headers:
+      Authorization: Bearer ${env.STAGING_TOKEN}

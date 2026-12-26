@@ -1,0 +1,14 @@
+{
+  "name": "Health check (JSON format)",
+  "steps": [
+    {
+      "name": "health",
+      "request": { "method": "GET", "path": "/health" },
+      "expect": {
+        "status": 200,
+        "maxTime": "200ms",
+        "body": { "status": "ok" }
+      }
+    }
+  ]
+}

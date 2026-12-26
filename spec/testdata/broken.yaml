@@ -1,0 +1,7 @@
+name: Broken
+steps:
+  - name: no path
+    request:
+      method: GET
+    expect:
+      status: 200

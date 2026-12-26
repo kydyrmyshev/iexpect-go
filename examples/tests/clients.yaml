@@ -1,0 +1,63 @@
+name: Register client
+
+vars:
+  p: ${fake.person(kg)}          # объект: firstName, lastName, middleName, fullName, gender
+  phone: ${fake.phone(kg)}       # +996XXXXXXXXX
+  card: ${fake.card(visa)}       # проходит проверку Луна
+  email: ${fake.email(test.kg)}
+
+steps:
+  - name: create
+    request:
+      method: POST
+      path: /clients
+      body:
+        fullName: ${p.fullName}
+        phone: ${phone}
+        card: ${card}
+        email: ${email}
+    expect:
+      status: 201
+      body:
+        data.fullName: ${p.fullName}
+        data.phone: ${phone}
+        data.card: { $regex: "^\\*{4} \\d{4}$" }   # API маскирует номер
+        data.email: ${email}
+    capture:
+      clientId: data.id
+
+  - name: get
+    request: { method: GET, path: "/clients/${clientId}" }
+    expect:
+      status: 200
+      body:
+        data.id: ${clientId}
+        data.fullName: { $contains: "${p.lastName}" }
+
+  - name: invalid card is rejected
+    request:
+      method: POST
+      path: /clients
+      body:
+        fullName: ${p.fullName}
+        phone: ${phone}
+        card: "4111111111111112"
+        email: ${email}
+    expect:
+      status: 422
+      body:
+        errors: { $contains: "card: invalid number" }
+
+  - name: phone in wrong format
+    request:
+      method: POST
+      path: /clients
+      body:
+        fullName: ${p.fullName}
+        phone: ${fake.phone(ru)}
+        card: ${card}
+        email: ${email}
+    expect:
+      status: 422
+      body:
+        errors: { $count: 1 }

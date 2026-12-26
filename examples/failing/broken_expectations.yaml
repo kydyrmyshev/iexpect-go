@@ -1,0 +1,20 @@
+# Специально падающий тест — посмотреть, как выглядит отчёт об ошибке.
+name: Failing on purpose
+
+steps:
+  - name: create
+    request:
+      method: POST
+      path: /categories
+      body: { name: Food }
+    expect:
+      status: 200                       # на самом деле 201
+      body:
+        data.name: food                 # регистр не совпадает
+        data.id: { $type: number }      # на самом деле string
+    capture:
+      id: data.id
+
+  - name: read
+    request: { method: GET, path: "/categories/${id}" }
+    expect: { status: 200 }

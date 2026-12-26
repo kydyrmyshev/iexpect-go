@@ -1,0 +1,5 @@
+bin/
+examples/out/
+Dockerfile
+.dockerignore
+*.md

@@ -1,0 +1,10 @@
+{
+  "name": "Category list",
+  "steps": [
+    {
+      "name": "list",
+      "request": { "method": "GET", "path": "/categories" },
+      "expect": { "status": 200, "body": { "data": { "$count": { "$gte": 1 } } } }
+    }
+  ]
+}

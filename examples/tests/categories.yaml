@@ -1,0 +1,74 @@
+name: Category CRUD
+
+vars:
+  name: Food ${fake.string(5)}
+  newName: Drinks ${fake.string(5)}
+
+steps:
+  - name: create
+    request:
+      method: POST
+      path: /categories
+      body:
+        name: ${name}
+    expect:
+      status: 201
+      maxTime: 500ms
+      headers:
+        Content-Type: { $contains: application/json }
+      body:
+        data.id: { $type: string, $regex: "^[0-9a-f]{16}$" }
+        data.name: ${name}
+    capture:
+      id: data.id
+
+  - name: read
+    request: { method: GET, path: "/categories/${id}" }
+    expect:
+      status: 200
+      body:
+        data: { id: "${id}", name: "${name}" }   # объект целиком
+
+  - name: list contains it
+    request: { method: GET, path: /categories }
+    expect:
+      status: 200
+      body:
+        data[0]: { $exists: true }
+        total: { $type: integer, $gte: 1 }
+        data:
+          $count: { $gte: 1 }
+          $contains: { id: "${id}", name: "${name}" }   # элемент массива целиком
+          $each:                                          # каждый элемент
+
+            id: { $type: string }
+            name: { $type: string, $len: { $gt: 0 } }
+
+  - name: update
+    request:
+      method: PUT
+      path: /categories/${id}
+      body: { name: "${newName}" }
+    expect:
+      status: 200
+      body:
+        data.name: ${newName}
+
+  - name: validation error
+    request:
+      method: POST
+      path: /categories
+      body: { name: "" }
+    expect:
+      status: 400
+      body:
+        error: { $contains: required }
+
+  - name: delete
+    request: { method: DELETE, path: "/categories/${id}" }
+    expect: { status: 204 }
+
+  # после удаления — 404
+  - name: gone
+    request: { method: GET, path: "/categories/${id}" }
+    expect: { status: 404 }
