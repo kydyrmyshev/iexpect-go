@@ -24,6 +24,7 @@ import (
 	"os/signal"
 	"path"
 	"path/filepath"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"time"
@@ -38,6 +39,20 @@ import (
 
 // Version выставляется при сборке: -ldflags "-X github.com/kydyrmyshev/iexpect-go.Version=v0.1.0"
 var Version = "dev"
+
+// FullVersion — версия для вывода. Если её не подставили при сборке
+// (go install …@v0.4.1), берётся версия модуля из данных сборки Go.
+func FullVersion() string {
+	if Version != "dev" {
+		return Version
+	}
+	if bi, ok := debug.ReadBuildInfo(); ok {
+		if v := bi.Main.Version; v != "" && v != "(devel)" {
+			return v
+		}
+	}
+	return Version
+}
 
 // Коды выхода.
 const (
@@ -98,7 +113,7 @@ func (a *App) Run(args []string) int {
 		}
 		return ExitOK
 	case "version", "-version", "--version":
-		fmt.Fprintln(a.Stdout, "iexpect", Version)
+		fmt.Fprintln(a.Stdout, "iexpect", FullVersion())
 		return ExitOK
 	case "help", "-h", "-help", "--help":
 		a.printUsage()
