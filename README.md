@@ -25,9 +25,19 @@ cd examples
 
 Если порт 18080 занят: `make demo PORT=8081`.
 
-Установка в систему: `go install github.com/kydyrmyshev/iexpect-go/cmd/iexpect@latest` (или `go install ./cmd/iexpect` из клона);
-бинарник попадёт в `$(go env GOPATH)/bin`.
+## Установка
+
+```bash
+go install github.com/kydyrmyshev/iexpect-go/cmd/iexpect@latest    # последняя версия
+go install github.com/kydyrmyshev/iexpect-go/cmd/iexpect@v0.4.1    # конкретная версия
+iexpect version                                                   # iexpect v0.4.1
+```
+
+Бинарник попадёт в `$(go env GOPATH)/bin`. Из клона: `go install ./cmd/iexpect`.
 Без Go — через Docker, см. [Docker-образ и шаблон для тестов](#docker-образ-и-шаблон-для-тестов).
+
+`iexpect version` показывает версию, подставленную при сборке (`make build VERSION=…`, Docker-образ),
+иначе — версию модуля Go (`go install …@v0.4.1`), а для локальной сборки — версию из git (`v0.0.0-…+dirty`).
 
 ## Команды
 
@@ -382,12 +392,17 @@ Makefile, compose, тонкий Dockerfile для своих pip-пакетов,
 Выпуск новой версии:
 
 ```bash
-make image VERSION=dev           # локальная сборка под текущую платформу — проверить
-make release VERSION=v0.4.2      # go test, сборка amd64+arm64, push тегов v0.4.2 и latest (нужен docker login)
+make image VERSION=dev           # 1. локальная сборка под текущую платформу — проверить
+git commit -am "..." && git push # 2. изменения — в kydyrmyshev/iexpect-go
+make release VERSION=v0.4.2      # 3. go test, сборка amd64+arm64, push тегов образа v0.4.2 и latest (нужен docker login)
+git tag -a v0.4.2 -m "iexpect v0.4.2" && git push origin v0.4.2   # 4. git-тег = версия образа (для go install)
 ```
 
-Затем в шаблоне `../iexpect`: поменять `IEXPECT_VERSION` в `Makefile` (и в примерах README), проверить `make test`,
-закоммитить и запушить. Другое имя образа: `make release IMAGE=me/iexpect VERSION=...`.
+5. В шаблоне `../iexpect`: поменять `IEXPECT_VERSION` в `Makefile` (и в примерах README), проверить `make test`,
+   закоммитить и запушить.
+6. Добавить строку в таблицу «Версии» ниже.
+
+Другое имя образа: `make release IMAGE=me/iexpect VERSION=...`.
 
 Образ собирается из исходников (многоэтапный `Dockerfile`): Go кросс-компилируется под обе архитектуры без эмуляции,
 итоговый образ — `python:3.13-alpine` с бинарником в `/usr/local/bin/iexpect`, `WORKDIR /work`.
