@@ -38,9 +38,9 @@ func TestSQLValue(t *testing.T) {
 		{[16]byte{0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0, 1, 2, 3, 4, 5, 6, 7, 8}, "UUID", "12345678-9abc-def0-0102-030405060708"},
 	}
 	for _, c := range cases {
-		got := sqlValue(c.in, c.dbType)
+		got := toJSONCompatible(c.in, c.dbType)
 		if !equal(got, c.want) {
-			t.Errorf("sqlValue(%#v, %s) = %#v, want %#v", c.in, c.dbType, got, c.want)
+			t.Errorf("toJSONCompatible(%#v, %s) = %#v, want %#v", c.in, c.dbType, got, c.want)
 		}
 	}
 }
@@ -69,10 +69,6 @@ func TestSQLConfigErrors(t *testing.T) {
 	}
 }
 
-// Интеграционный тест: нужен Postgres, например
-//
-//	docker run -d --rm -e POSTGRES_PASSWORD=pw -p 55432:5432 postgres:17-alpine
-//	IEXPECT_TEST_PG_DSN='postgres://postgres:pw@localhost:55432/postgres?sslmode=disable' go test ./runner -run SQL
 func TestSQLPostgres(t *testing.T) {
 	dsn := os.Getenv("IEXPECT_TEST_PG_DSN")
 	if dsn == "" {
@@ -129,7 +125,6 @@ steps:
 		t.Fatal(allErrors(res), res.Steps)
 	}
 
-	// Ошибка SQL и неверное ожидание показывают понятную причину и результат.
 	res = r.RunFile(context.Background(), parse(t, `
 steps:
   - sql: { query: "SELECT 1 AS n" }
@@ -144,7 +139,6 @@ steps:
 	}
 }
 
-// Интеграционный тест: нужен MySQL (команда запуска — в README, «Разработка»).
 func TestSQLMySQL(t *testing.T) {
 	dsn := os.Getenv("IEXPECT_TEST_MYSQL_DSN")
 	if dsn == "" {
@@ -210,7 +204,6 @@ steps:
 		t.Fatal(allErrors(res), res.Steps)
 	}
 
-	// Ошибка второй команды пакета не должна потеряться.
 	res = r.RunFile(context.Background(), parse(t, `steps: [{ sql: { db: batch, query: "SELECT 1 AS n; SELECT * FROM no_such_table_iexpect" } }]`))
 	if !strings.Contains(allErrors(res), "doesn't exist") {
 		t.Fatalf("want sql error, got: %s", allErrors(res))
@@ -225,7 +218,6 @@ func TestSQLMySQLURL(t *testing.T) {
 	}
 }
 
-// Интеграционный тест: нужен MS SQL (команда запуска — в README, «Разработка»).
 func TestSQLMSSQL(t *testing.T) {
 	dsn := os.Getenv("IEXPECT_TEST_MSSQL_DSN")
 	if dsn == "" {
@@ -283,14 +275,12 @@ steps:
 		t.Fatal(allErrors(res), res.Steps)
 	}
 
-	// Ошибка второй команды пакета не должна потеряться.
 	res = r.RunFile(context.Background(), parse(t, `steps: [{ sql: { query: "SELECT 1 AS n; SELECT * FROM no_such_table_iexpect" } }]`))
 	if !strings.Contains(allErrors(res), "Invalid object name") {
 		t.Fatalf("want sql error, got: %s", allErrors(res))
 	}
 }
 
-// Retry ждёт асинхронную запись: строка появляется через ~1с после старта шага.
 func TestSQLRetryWaitsForAsyncWrite(t *testing.T) {
 	dsn := os.Getenv("IEXPECT_TEST_PG_DSN")
 	if dsn == "" {

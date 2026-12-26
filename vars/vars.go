@@ -1,16 +1,3 @@
-// Package vars подставляет ${...} в значения теста.
-//
-//	${id}                 — переменная (из vars, capture, config, -var)
-//	${user.address.city}  — путь внутри переменной-объекта
-//	${env.TOKEN}          — переменная окружения ОС
-//	${env.PORT:-8080}     — значение по умолчанию, если не задано
-//	${fake.phone(kg)}     — вызов генератора
-//	${uuid}               — генератор без аргументов
-//	$${not.a.var}         — экранирование: получится строка "${not.a.var}"
-//
-// Если строка целиком состоит из одного ${...}, значение подставляется
-// со своим типом (число остаётся числом, объект — объектом).
-// Внутри строки значение превращается в текст.
 package vars
 
 import (
@@ -27,12 +14,10 @@ import (
 	"github.com/kydyrmyshev/iexpect-go/jsonpath"
 )
 
-// UnknownError — ссылка на переменную, которой (пока) нет.
 type UnknownError struct{ Name string }
 
 func (e *UnknownError) Error() string { return fmt.Sprintf("unknown variable ${%s}", e.Name) }
 
-// Context хранит переменные и всё, что нужно для вычисления ${...}.
 type Context struct {
 	Vars map[string]any
 	Gens gen.Registry
@@ -40,17 +25,12 @@ type Context struct {
 	Env  func(string) (string, bool)
 }
 
-// New создаёт контекст с пустыми переменными и os.LookupEnv.
 func New(gens gen.Registry, r *rand.Rand) *Context {
 	return &Context{Vars: map[string]any{}, Gens: gens, Rand: r, Env: os.LookupEnv}
 }
 
-// Set задаёт переменную.
 func (c *Context) Set(name string, v any) { c.Vars[name] = v }
 
-// Define вычисляет набор переменных, которые могут ссылаться друг на друга
-// в любом порядке (map в Go не упорядочен). Делаем несколько проходов:
-// на каждом вычисляем то, что уже можно вычислить.
 func (c *Context) Define(raw map[string]any) error {
 	pending := make(map[string]any, len(raw))
 	for k, v := range raw {
@@ -83,8 +63,6 @@ func (c *Context) Define(raw map[string]any) error {
 	return nil
 }
 
-// Interpolate рекурсивно подставляет переменные во всех строках дерева.
-// Ключи объектов не трогаются.
 func (c *Context) Interpolate(v any) (any, error) {
 	switch t := v.(type) {
 	case string:
@@ -114,7 +92,6 @@ func (c *Context) Interpolate(v any) (any, error) {
 	}
 }
 
-// Text — как String, но результат всегда строка.
 func (c *Context) Text(s string) (string, error) {
 	v, err := c.String(s)
 	if err != nil {
@@ -123,18 +100,16 @@ func (c *Context) Text(s string) (string, error) {
 	return ToText(v), nil
 }
 
-// String подставляет переменные в одну строку.
 func (c *Context) String(s string) (any, error) {
 	if !strings.Contains(s, "${") {
 		return s, nil
 	}
 
-	tokens, err := tokenize(s)
+	tokens, err := splitTextAndExpressions(s)
 	if err != nil {
 		return nil, err
 	}
 
-	// Вся строка — одно выражение: сохраняем тип значения.
 	if len(tokens) == 1 && tokens[0].expr {
 		return c.eval(tokens[0].text)
 	}
@@ -159,8 +134,7 @@ type token struct {
 	expr bool
 }
 
-// tokenize разбивает "a ${x} b" на [a ][x][ b].
-func tokenize(s string) ([]token, error) {
+func splitTextAndExpressions(s string) ([]token, error) {
 	var tokens []token
 	var lit strings.Builder
 
@@ -177,7 +151,7 @@ func tokenize(s string) ([]token, error) {
 			lit.WriteString("${")
 			i += 3
 		case strings.HasPrefix(s[i:], "${"):
-			end := closing(s, i+2)
+			end := findClosingBrace(s, i+2)
 			if end < 0 {
 				return nil, fmt.Errorf("unclosed ${ in %q", s)
 			}
@@ -193,8 +167,7 @@ func tokenize(s string) ([]token, error) {
 	return tokens, nil
 }
 
-// closing ищет "}" с учётом кавычек и скобок внутри выражения.
-func closing(s string, from int) int {
+func findClosingBrace(s string, from int) int {
 	depth := 0
 	var quote byte
 	for i := from; i < len(s); i++ {
@@ -222,8 +195,7 @@ func (c *Context) eval(expr string) (any, error) {
 		return nil, errors.New("empty ${}")
 	}
 
-	// Значение по умолчанию: ${env.PORT:-8080}
-	if main, def, ok := splitDefault(expr); ok {
+	if main, def, ok := splitDefaultValue(expr); ok {
 		v, err := c.eval(main)
 		var unknown *UnknownError
 		if errors.As(err, &unknown) {
@@ -232,7 +204,7 @@ func (c *Context) eval(expr string) (any, error) {
 		return v, err
 	}
 
-	name, args, isCall, err := parseCall(expr)
+	name, args, isCall, err := parseGeneratorCall(expr)
 	if err != nil {
 		return nil, err
 	}
@@ -282,7 +254,7 @@ func (c *Context) eval(expr string) (any, error) {
 	return nil, &UnknownError{Name: name}
 }
 
-func splitDefault(expr string) (string, string, bool) {
+func splitDefaultValue(expr string) (string, string, bool) {
 	depth := 0
 	for i := 0; i < len(expr)-1; i++ {
 		switch expr[i] {
@@ -299,8 +271,7 @@ func splitDefault(expr string) (string, string, bool) {
 	return "", "", false
 }
 
-// parseCall: "fake.phone(kg, m)" -> ("fake.phone", ["kg","m"], true).
-func parseCall(expr string) (string, []string, bool, error) {
+func parseGeneratorCall(expr string) (string, []string, bool, error) {
 	open := strings.IndexByte(expr, '(')
 	if open < 0 {
 		return expr, nil, false, nil
@@ -310,11 +281,10 @@ func parseCall(expr string) (string, []string, bool, error) {
 	}
 	name := strings.TrimSpace(expr[:open])
 	inner := expr[open+1 : len(expr)-1]
-	return name, splitArgs(inner), true, nil
+	return name, splitArgsRespectingQuotes(inner), true, nil
 }
 
-// splitArgs делит по запятым вне кавычек и снимает кавычки.
-func splitArgs(s string) []string {
+func splitArgsRespectingQuotes(s string) []string {
 	if strings.TrimSpace(s) == "" {
 		return nil
 	}
@@ -343,7 +313,6 @@ func splitArgs(s string) []string {
 	return args
 }
 
-// ToText превращает значение в строку для подстановки внутрь текста.
 func ToText(v any) string {
 	switch t := v.(type) {
 	case nil:

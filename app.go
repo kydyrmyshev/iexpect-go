@@ -1,14 +1,3 @@
-// Package iexpect — инструмент для тестирования HTTP API тестами на YAML/JSON.
-//
-// Обычно используется как бинарник (cmd/iexpect). Чтобы добавить свои
-// генераторы или операторы, сделай свой main:
-//
-//	func main() {
-//		app := iexpect.New()
-//		app.Gens["bank.account"] = myAccountGen
-//		app.Matchers.Register("$luhn", myLuhnMatcher)
-//		os.Exit(app.Run(os.Args[1:]))
-//	}
 package iexpect
 
 import (
@@ -37,11 +26,8 @@ import (
 	"github.com/kydyrmyshev/iexpect-go/spec"
 )
 
-// Version выставляется при сборке: -ldflags "-X github.com/kydyrmyshev/iexpect-go.Version=v0.1.0"
 var Version = "dev"
 
-// FullVersion — версия для вывода. Если её не подставили при сборке
-// (go install …@v0.4.1), берётся версия модуля из данных сборки Go.
 func FullVersion() string {
 	if Version != "dev" {
 		return Version
@@ -54,11 +40,10 @@ func FullVersion() string {
 	return Version
 }
 
-// Коды выхода.
 const (
 	ExitOK     = 0
-	ExitFailed = 1 // есть упавшие тесты
-	ExitError  = 2 // ошибка использования, конфига или загрузки
+	ExitFailed = 1
+	ExitError  = 2
 )
 
 type App struct {
@@ -89,7 +74,6 @@ const usage = `iexpect — тестирование HTTP API тестами на
 Флаги run:
 `
 
-// Run — точка входа CLI. Возвращает код выхода.
 func (a *App) Run(args []string) int {
 	if len(args) == 0 {
 		a.printUsage()
@@ -119,7 +103,6 @@ func (a *App) Run(args []string) int {
 		a.printUsage()
 		return ExitOK
 	default:
-		// iexpect tests/ — то же, что iexpect run tests/
 		return a.cmdRun(args)
 	}
 }
@@ -168,9 +151,7 @@ func (a *App) runFlags(o *runOpts) *flag.FlagSet {
 	return fs
 }
 
-// parseInterspersed позволяет писать флаги и после путей:
-// iexpect run tests/ -env staging
-func parseInterspersed(fs *flag.FlagSet, args []string) ([]string, error) {
+func parseFlagsAroundPaths(fs *flag.FlagSet, args []string) ([]string, error) {
 	var positional []string
 	for {
 		if err := fs.Parse(args); err != nil {
@@ -188,7 +169,7 @@ func parseInterspersed(fs *flag.FlagSet, args []string) ([]string, error) {
 func (a *App) cmdRun(args []string) int {
 	o := &runOpts{}
 	fs := a.runFlags(o)
-	paths, err := parseInterspersed(fs, args)
+	paths, err := parseFlagsAroundPaths(fs, args)
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return ExitOK
@@ -231,7 +212,7 @@ func (a *App) cmdRun(args []string) int {
 
 	seed := o.seed
 	if seed == 0 {
-		seed = randomSeed()
+		seed = randomSeedPrintableAsJSONNumber()
 	}
 
 	dbs := make(map[string]runner.DB, len(res.Databases))
@@ -256,7 +237,6 @@ func (a *App) cmdRun(args []string) int {
 
 	console := report.Console{W: a.Stdout, Color: useColor(a.Stdout, o.noColor), Verbose: o.verbose}
 	start := time.Now()
-	// Каждый файл печатается сразу, как только выполнен (в порядке завершения).
 	results := r.RunAllFunc(ctx, files, o.parallel, console.File)
 	total := time.Since(start)
 
@@ -290,9 +270,8 @@ func (a *App) cmdValidate(args []string) int {
 	return ExitOK
 }
 
-// loadAll находит и загружает все тесты. Ошибки загрузки печатает все сразу.
 func (a *App) loadAll(paths []string, filter string) ([]*spec.File, bool) {
-	found, err := discover(paths)
+	found, err := discoverTestFiles(paths)
 	if err != nil {
 		fmt.Fprintln(a.Stderr, "✗", err)
 		return nil, false
@@ -307,16 +286,14 @@ func (a *App) loadAll(paths []string, filter string) ([]*spec.File, bool) {
 			ok = false
 			continue
 		}
-		if matchFilter(filter, f) {
+		if matchesFilter(filter, f) {
 			files = append(files, f)
 		}
 	}
 	return files, ok
 }
 
-// discover раскрывает папки в список тестовых файлов (рекурсивно, по алфавиту).
-// Пропускает скрытые папки и файлы конфига iexpect.yaml.
-func discover(paths []string) ([]string, error) {
+func discoverTestFiles(paths []string) ([]string, error) {
 	seen := map[string]bool{}
 	var out []string
 	add := func(p string) {
@@ -342,12 +319,12 @@ func discover(paths []string) ([]string, error) {
 			}
 			name := d.Name()
 			if d.IsDir() {
-				if p != root && strings.HasPrefix(name, ".") {
+				if p != root && (strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_")) {
 					return filepath.SkipDir
 				}
 				return nil
 			}
-			if !spec.Exts[strings.ToLower(filepath.Ext(name))] || isConfigName(name) {
+			if strings.HasPrefix(name, "_") || !spec.Exts[strings.ToLower(filepath.Ext(name))] || isConfigName(name) {
 				return nil
 			}
 			inDir = append(inDir, p)
@@ -373,7 +350,7 @@ func isConfigName(name string) bool {
 	return false
 }
 
-func matchFilter(filter string, f *spec.File) bool {
+func matchesFilter(filter string, f *spec.File) bool {
 	if filter == "" {
 		return true
 	}
@@ -406,12 +383,11 @@ func writeJUnit(p string, results []runner.FileResult, total time.Duration) erro
 	return f.Close()
 }
 
-func randomSeed() uint64 {
+func randomSeedPrintableAsJSONNumber() uint64 {
 	var b [8]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		return uint64(time.Now().UnixNano())
 	}
-	// Держим seed в пределах 1..2^53, чтобы он печатался и вводился без потерь.
 	return binary.LittleEndian.Uint64(b[:])%(1<<53-1) + 1
 }
 

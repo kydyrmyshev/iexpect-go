@@ -1,0 +1,20 @@
+name: Create post
+
+vars:
+  title: My first post
+
+steps:
+  - use: ../users/create.yaml      # дальше доступен ${userId}
+
+  - name: create
+    request:
+      method: POST
+      path: /posts
+      body: { userId: "${userId}", title: "${title}" }
+    expect:
+      status: 201
+      body:
+        data.userId: ${userId}
+        data.title: ${title}
+        data.status: draft
+    capture: { postId: data.id }

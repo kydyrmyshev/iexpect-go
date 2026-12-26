@@ -19,9 +19,9 @@ func TestMatch(t *testing.T) {
 	e := New()
 	tests := []struct {
 		name     string
-		actual   string // JSON; "-" = не найдено
-		expected string // JSON
-		wantErr  string // "" = должно совпасть
+		actual   string
+		expected string
+		wantErr  string
 	}{
 		{"equal string", `"Food"`, `"Food"`, ""},
 		{"equal number", `201`, `201`, ""},

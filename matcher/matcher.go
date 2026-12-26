@@ -1,11 +1,3 @@
-// Package matcher сравнивает значения из ответа с ожиданиями из теста.
-//
-// Ожидание — это либо обычное значение (сравнивается на равенство),
-// либо объект, у которого все ключи начинаются с "$" — операторы:
-//
-//	data.name: Food                       # равенство
-//	data.id:   { $exists: true, $type: string }
-//	data:      { $count: { $gte: 1 } }   # операторы можно вкладывать
 package matcher
 
 import (
@@ -17,24 +9,18 @@ import (
 	"strings"
 )
 
-// Operator проверяет actual против аргумента оператора.
-// exists=false значит, что по пути ничего нет.
-// Через e можно рекурсивно вызывать Match для вложенных ожиданий.
 type Operator func(e *Engine, actual any, exists bool, arg any) error
 
-// Engine — реестр операторов.
 type Engine struct {
 	ops map[string]Operator
 }
 
-// New возвращает Engine со всеми встроенными операторами.
 func New() *Engine {
 	e := &Engine{ops: map[string]Operator{}}
 	registerBuiltins(e)
 	return e
 }
 
-// Register добавляет или заменяет оператор. Имя должно начинаться с "$".
 func (e *Engine) Register(name string, op Operator) {
 	if !strings.HasPrefix(name, "$") {
 		name = "$" + name
@@ -42,7 +28,6 @@ func (e *Engine) Register(name string, op Operator) {
 	e.ops[name] = op
 }
 
-// Operators возвращает имена зарегистрированных операторов (для справки/ошибок).
 func (e *Engine) Operators() []string {
 	names := make([]string, 0, len(e.ops))
 	for n := range e.ops {
@@ -52,9 +37,8 @@ func (e *Engine) Operators() []string {
 	return names
 }
 
-// Match проверяет одно значение. Возвращает nil, если всё совпало.
 func (e *Engine) Match(actual any, exists bool, expected any) error {
-	ops, isOps, err := splitOps(expected)
+	ops, isOps, err := operatorsFromExpectation(expected)
 	if err != nil {
 		return err
 	}
@@ -89,10 +73,7 @@ func (e *Engine) Match(actual any, exists bool, expected any) error {
 	return errors.Join(errs...)
 }
 
-// splitOps определяет, является ли ожидание набором операторов.
-// Объект с ключами только на "$" — операторы; без "$" — обычное значение;
-// смесь — ошибка (скорее всего опечатка в тесте).
-func splitOps(expected any) (map[string]any, bool, error) {
+func operatorsFromExpectation(expected any) (map[string]any, bool, error) {
 	m, ok := expected.(map[string]any)
 	if !ok || len(m) == 0 {
 		return nil, false, nil
@@ -113,18 +94,15 @@ func splitOps(expected any) (map[string]any, bool, error) {
 	}
 }
 
-// IsOps сообщает, является ли значение набором операторов.
 func IsOps(v any) bool {
-	_, ok, _ := splitOps(v)
+	_, ok, _ := operatorsFromExpectation(v)
 	return ok
 }
 
-// Equal — глубокое сравнение нормализованных JSON-значений.
 func Equal(a, b any) bool {
 	return reflect.DeepEqual(a, b)
 }
 
-// Format печатает значение компактно в JSON-виде для сообщений об ошибках.
 func Format(v any) string {
 	b, err := json.Marshal(v)
 	if err != nil {
@@ -137,7 +115,6 @@ func Format(v any) string {
 	return s
 }
 
-// TypeName возвращает JSON-тип значения: string, number, boolean, object, array, null.
 func TypeName(v any) string {
 	switch v.(type) {
 	case nil:

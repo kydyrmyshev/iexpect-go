@@ -1,0 +1,25 @@
+# Обычный тест, который подключают и другие: см. ../posts/create.yaml
+name: Create user
+
+vars:                              # подключающий тест может перекрыть их через with
+  name: ${fake.fio(ru)}
+  email: ${fake.email}
+
+steps:
+  - name: create
+    request:
+      method: POST
+      path: /users
+      body: { name: "${name}", email: "${email}" }
+    expect:
+      status: 201
+      body:
+        data.name: ${name}
+        data.email: ${email}
+    capture: { userId: data.id }
+
+  # При подключении через use выполнится в самом конце теста.
+  - name: delete
+    always: true
+    request: { method: DELETE, path: "/users/${userId}" }
+    expect: { status: 204 }

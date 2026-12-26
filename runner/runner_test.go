@@ -222,7 +222,7 @@ func TestRunAllFuncReportsEachFileOnce(t *testing.T) {
 	}
 
 	seen := map[string]int{}
-	inside := 0 // >1 значит, onDone вызвали одновременно из двух горутин
+	inside := 0
 	results := r.RunAllFunc(context.Background(), files, 4, func(fr FileResult) {
 		inside++
 		if inside > 1 {

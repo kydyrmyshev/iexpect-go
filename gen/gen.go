@@ -1,8 +1,3 @@
-// Package gen — генераторы тестовых данных: ${uuid}, ${fake.phone(kg)},
-// ${fake.card(visa)}, ${fake.person(ru)} и т.д.
-//
-// Все генераторы получают один *rand.Rand, созданный из seed. Поэтому прогон
-// с тем же -seed даёт те же данные — упавший тест можно повторить точно.
 package gen
 
 import (
@@ -14,14 +9,10 @@ import (
 	"time"
 )
 
-// Func — генератор. Числа возвращай как float64 (JSON-тип), строки как string,
-// объекты как map[string]any.
 type Func func(r *rand.Rand, args []string) (any, error)
 
-// Registry — имя -> генератор.
 type Registry map[string]Func
 
-// Names — отсортированный список имён (для справки и сообщений об ошибках).
 func (reg Registry) Names() []string {
 	names := make([]string, 0, len(reg))
 	for n := range reg {
@@ -31,7 +22,6 @@ func (reg Registry) Names() []string {
 	return names
 }
 
-// Default возвращает все встроенные генераторы.
 func Default() Registry {
 	return Registry{
 		"uuid":            genUUID,
@@ -75,7 +65,7 @@ func intArg(args []string, i int, def int) (int, error) {
 	return n, nil
 }
 
-func digits(r *rand.Rand, n int) string {
+func randomDigits(r *rand.Rand, n int) string {
 	var b strings.Builder
 	for i := 0; i < n; i++ {
 		b.WriteByte(byte('0' + r.IntN(10)))
@@ -83,7 +73,6 @@ func digits(r *rand.Rand, n int) string {
 	return b.String()
 }
 
-// ${uuid} — UUID v4. Берётся из seed-генератора, поэтому воспроизводим.
 func genUUID(r *rand.Rand, _ []string) (any, error) {
 	var b [16]byte
 	for i := range b {
@@ -94,7 +83,6 @@ func genUUID(r *rand.Rand, _ []string) (any, error) {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
 }
 
-// ${now} — RFC3339; ${now(unix)} — секунды; ${now(2006-01-02)} — Go-формат.
 func genNow(_ *rand.Rand, args []string) (any, error) {
 	t := time.Now()
 	switch layout := arg(args, 0, time.RFC3339); layout {
@@ -107,7 +95,6 @@ func genNow(_ *rand.Rand, args []string) (any, error) {
 	}
 }
 
-// ${fake.int(1,100)} — целое в [min, max].
 func genInt(r *rand.Rand, args []string) (any, error) {
 	lo, err := intArg(args, 0, 0)
 	if err != nil {
@@ -123,16 +110,14 @@ func genInt(r *rand.Rand, args []string) (any, error) {
 	return float64(lo + r.IntN(hi-lo+1)), nil
 }
 
-// ${fake.digits(6)} — строка из цифр (с ведущими нулями).
 func genDigits(r *rand.Rand, args []string) (any, error) {
 	n, err := intArg(args, 0, 6)
 	if err != nil {
 		return nil, err
 	}
-	return digits(r, n), nil
+	return randomDigits(r, n), nil
 }
 
-// ${fake.string(8)} — латинские буквы в нижнем регистре.
 func genString(r *rand.Rand, args []string) (any, error) {
 	n, err := intArg(args, 0, 8)
 	if err != nil {
@@ -146,7 +131,6 @@ func genString(r *rand.Rand, args []string) (any, error) {
 	return string(b), nil
 }
 
-// ${fake.pick(new,active,blocked)} — один из вариантов.
 func genPick(r *rand.Rand, args []string) (any, error) {
 	if len(args) == 0 {
 		return nil, fmt.Errorf("fake.pick needs at least one option")
@@ -158,7 +142,6 @@ func genBool(r *rand.Rand, _ []string) (any, error) {
 	return r.IntN(2) == 1, nil
 }
 
-// ${fake.email} или ${fake.email(mycompany.kg)}.
 func genEmail(r *rand.Rand, args []string) (any, error) {
 	user, _ := genString(r, []string{"8"})
 	return fmt.Sprintf("test.%s@%s", user, arg(args, 0, "example.com")), nil

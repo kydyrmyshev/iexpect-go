@@ -1,0 +1,14 @@
+name: Post without title
+
+steps:
+  - use: ../users/create.yaml
+
+  - name: empty title is rejected
+    request:
+      method: POST
+      path: /posts
+      body: { userId: "${userId}", title: "" }
+    expect:
+      status: 422
+      body:
+        errors: { $contains: "title: is required" }

@@ -42,14 +42,13 @@ type junitFailure struct {
 	Text    string `xml:",chardata"`
 }
 
-func secs(d time.Duration) string { return fmt.Sprintf("%.3f", d.Seconds()) }
+func formatSeconds(d time.Duration) string { return fmt.Sprintf("%.3f", d.Seconds()) }
 
-// JUnit пишет отчёт в формате JUnit XML (понимают GitLab, Jenkins, GitHub Actions).
 func JUnit(w io.Writer, results []runner.FileResult, total time.Duration) error {
-	out := junitSuites{Time: secs(total)}
+	out := junitSuites{Time: formatSeconds(total)}
 
 	for _, f := range results {
-		suite := junitSuite{Name: f.Name, File: f.Path, Time: secs(f.Duration)}
+		suite := junitSuite{Name: f.Name, File: f.Path, Time: formatSeconds(f.Duration)}
 
 		if f.Err != nil {
 			suite.Cases = append(suite.Cases, junitCase{
@@ -59,7 +58,7 @@ func JUnit(w io.Writer, results []runner.FileResult, total time.Duration) error 
 		}
 
 		for _, s := range f.Steps {
-			tc := junitCase{Name: s.Name, Classname: f.Name, Time: secs(s.Duration)}
+			tc := junitCase{Name: s.Name, Classname: f.Name, Time: formatSeconds(s.Duration)}
 			switch {
 			case s.Skipped:
 				tc.Skipped = &struct{}{}

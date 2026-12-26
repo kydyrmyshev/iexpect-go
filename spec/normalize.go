@@ -2,11 +2,6 @@ package spec
 
 import "fmt"
 
-// Normalize приводит дерево из YAML к тем же типам, что даёт encoding/json:
-// все числа -> float64, map[any]any -> map[string]any, []any.
-//
-// Зачем: yaml.v3 разбирает `201` как int, а JSON-ответ сервера — как float64.
-// Без нормализации 201 != 201.0 и сравнение значений сломается.
 func Normalize(v any) any {
 	switch t := v.(type) {
 	case map[string]any:
@@ -50,7 +45,6 @@ func Normalize(v any) any {
 	}
 }
 
-// NormalizeMap — Normalize для map, nil остаётся nil.
 func NormalizeMap(m map[string]any) map[string]any {
 	if m == nil {
 		return nil

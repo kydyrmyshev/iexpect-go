@@ -1,5 +1,3 @@
-// Package demoapi — маленькое API в памяти, чтобы попробовать iexpect
-// и тестировать сам раннер. Не для продакшена.
 package demoapi
 
 import (
@@ -27,26 +25,31 @@ type Client struct {
 	Email    string `json:"email"`
 }
 
+type User struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Email string `json:"email"`
+}
+
+type Post struct {
+	ID     string `json:"id"`
+	UserID string `json:"userId"`
+	Title  string `json:"title"`
+	Status string `json:"status"`
+}
+
 type store struct {
 	mu         sync.Mutex
 	categories map[string]Category
 	clients    map[string]Client
+	users      map[string]User
+	posts      map[string]Post
 }
 
 var phoneRe = regexp.MustCompile(`^\+996\d{9}$`)
 
-// Handler возвращает http.Handler с маршрутами:
-//
-//	GET    /health
-//	GET    /categories
-//	POST   /categories            {"name": "..."}
-//	GET    /categories/{id}
-//	PUT    /categories/{id}       {"name": "..."}
-//	DELETE /categories/{id}
-//	POST   /clients               {"fullName","phone","card","email"}
-//	GET    /clients/{id}
 func Handler() http.Handler {
-	s := &store{categories: map[string]Category{}, clients: map[string]Client{}}
+	s := &store{categories: map[string]Category{}, clients: map[string]Client{}, users: map[string]User{}, posts: map[string]Post{}}
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
@@ -141,7 +144,7 @@ func Handler() http.Handler {
 			return
 		}
 		in.ID = newID()
-		in.Card = "**** " + in.Card[len(in.Card)-4:] // как настоящее API: номер маскируется
+		in.Card = "**** " + in.Card[len(in.Card)-4:]
 		s.mu.Lock()
 		s.clients[in.ID] = in
 		s.mu.Unlock()
@@ -157,6 +160,102 @@ func Handler() http.Handler {
 			return
 		}
 		writeJSON(w, 200, map[string]any{"data": c})
+	})
+
+	mux.HandleFunc("POST /users", func(w http.ResponseWriter, r *http.Request) {
+		var in User
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			writeJSON(w, 400, map[string]any{"error": "invalid json"})
+			return
+		}
+		var errs []string
+		if strings.TrimSpace(in.Name) == "" {
+			errs = append(errs, "name: is required")
+		}
+		if !strings.Contains(in.Email, "@") {
+			errs = append(errs, "email: invalid")
+		}
+		if len(errs) > 0 {
+			writeJSON(w, 422, map[string]any{"errors": errs})
+			return
+		}
+		in.ID = newID()
+		s.mu.Lock()
+		s.users[in.ID] = in
+		s.mu.Unlock()
+		writeJSON(w, 201, map[string]any{"data": in})
+	})
+
+	mux.HandleFunc("GET /users/{id}", func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		u, ok := s.users[r.PathValue("id")]
+		s.mu.Unlock()
+		if !ok {
+			writeJSON(w, 404, map[string]any{"error": "not found"})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"data": u})
+	})
+
+	mux.HandleFunc("DELETE /users/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if _, ok := s.users[id]; !ok {
+			writeJSON(w, 404, map[string]any{"error": "not found"})
+			return
+		}
+		delete(s.users, id)
+		w.WriteHeader(204)
+	})
+
+	mux.HandleFunc("POST /posts", func(w http.ResponseWriter, r *http.Request) {
+		var in Post
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			writeJSON(w, 400, map[string]any{"error": "invalid json"})
+			return
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if _, ok := s.users[in.UserID]; !ok {
+			writeJSON(w, 404, map[string]any{"error": "user not found"})
+			return
+		}
+		if strings.TrimSpace(in.Title) == "" {
+			writeJSON(w, 422, map[string]any{"errors": []string{"title: is required"}})
+			return
+		}
+		in.ID, in.Status = newID(), "draft"
+		s.posts[in.ID] = in
+		writeJSON(w, 201, map[string]any{"data": in})
+	})
+
+	mux.HandleFunc("GET /posts/{id}", func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		p, ok := s.posts[r.PathValue("id")]
+		s.mu.Unlock()
+		if !ok {
+			writeJSON(w, 404, map[string]any{"error": "not found"})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"data": p})
+	})
+
+	mux.HandleFunc("POST /posts/{id}/publish", func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		p, ok := s.posts[r.PathValue("id")]
+		if !ok {
+			writeJSON(w, 404, map[string]any{"error": "not found"})
+			return
+		}
+		if p.Status != "draft" {
+			writeJSON(w, 409, map[string]any{"error": "already " + p.Status})
+			return
+		}
+		p.Status = "published"
+		s.posts[p.ID] = p
+		writeJSON(w, 200, map[string]any{"data": p})
 	})
 
 	return mux

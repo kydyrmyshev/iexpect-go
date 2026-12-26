@@ -5,7 +5,6 @@ import (
 	"time"
 )
 
-// StepResult — результат одного шага.
 type StepResult struct {
 	Name     string
 	Method   string
@@ -14,32 +13,30 @@ type StepResult struct {
 	Duration time.Duration
 	Skipped  bool
 	Errors   []string
-	Attempts int // попыток с retry; 0 или 1 — без повторов
+	Attempts int
 
 	RequestBody  string
-	ResponseBody string // у exec-шага — stdout
-	Stderr       string // только у exec-шага
+	ResponseBody string
+	Stderr       string
 }
 
 func (s StepResult) Passed() bool { return !s.Skipped && len(s.Errors) == 0 }
 
-// IsSQL — шаг выполнял SQL-запрос; Status тогда — число строк.
 func (s StepResult) IsSQL() bool { return s.Method == "SQL" }
 
-// IsExec — шаг запускал команду, а не HTTP-запрос; Status тогда — код выхода
-// (-1: процесс не запустился или был убит).
+func (s StepResult) IsUse() bool { return s.Method == "USE" }
+
 func (s StepResult) IsExec() bool { return s.Method == "EXEC" }
 
 func (s *StepResult) fail(format string, args ...any) {
 	s.Errors = append(s.Errors, fmt.Sprintf(format, args...))
 }
 
-// FileResult — результат одного тестового файла.
 type FileResult struct {
 	Name     string
 	Path     string
 	Steps    []StepResult
-	Err      error // ошибка уровня файла (например, не вычислились vars)
+	Err      error
 	Duration time.Duration
 }
 
@@ -55,7 +52,6 @@ func (f FileResult) Passed() bool {
 	return true
 }
 
-// Summary — итог прогона.
 type Summary struct {
 	Files, FilesFailed                     int
 	Steps, StepsPassed, StepsFailed, Skips int

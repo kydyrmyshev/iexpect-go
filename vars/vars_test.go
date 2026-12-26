@@ -31,8 +31,8 @@ func TestString(t *testing.T) {
 	}{
 		{"plain", "plain"},
 		{"${id}", "abc"},
-		{"${count}", 3.0},               // тип сохраняется
-		{"/items/${count}", "/items/3"}, // внутри строки — текст
+		{"${count}", 3.0},
+		{"/items/${count}", "/items/3"},
 		{"${user.name}", "Asel"},
 		{"${user.tags.1}", "b"},
 		{"${user}", map[string]any{"name": "Asel", "tags": []any{"a", "b"}}},

@@ -19,17 +19,17 @@ func registerBuiltins(e *Engine) {
 	e.Register("$len", opCount)
 	e.Register("$contains", opContains)
 	e.Register("$regex", opRegex)
-	e.Register("$gt", cmpOp(">", func(c int) bool { return c > 0 }))
-	e.Register("$gte", cmpOp(">=", func(c int) bool { return c >= 0 }))
-	e.Register("$lt", cmpOp("<", func(c int) bool { return c < 0 }))
-	e.Register("$lte", cmpOp("<=", func(c int) bool { return c <= 0 }))
+	e.Register("$gt", comparisonOp(">", func(c int) bool { return c > 0 }))
+	e.Register("$gte", comparisonOp(">=", func(c int) bool { return c >= 0 }))
+	e.Register("$lt", comparisonOp("<", func(c int) bool { return c < 0 }))
+	e.Register("$lte", comparisonOp("<=", func(c int) bool { return c <= 0 }))
 	e.Register("$oneOf", opOneOf)
 	e.Register("$each", opEach)
 	e.Register("$not", opNot)
 	e.Register("$empty", opEmpty)
 }
 
-func needExists(exists bool) error {
+func requireExists(exists bool) error {
 	if !exists {
 		return errors.New("not found")
 	}
@@ -37,7 +37,7 @@ func needExists(exists bool) error {
 }
 
 func opEq(_ *Engine, actual any, exists bool, arg any) error {
-	if err := needExists(exists); err != nil {
+	if err := requireExists(exists); err != nil {
 		return err
 	}
 	if !Equal(actual, arg) {
@@ -47,7 +47,7 @@ func opEq(_ *Engine, actual any, exists bool, arg any) error {
 }
 
 func opNe(_ *Engine, actual any, exists bool, arg any) error {
-	if err := needExists(exists); err != nil {
+	if err := requireExists(exists); err != nil {
 		return err
 	}
 	if Equal(actual, arg) {
@@ -70,9 +70,8 @@ func opExists(_ *Engine, _ any, exists bool, arg any) error {
 	return nil
 }
 
-// $type: string | number | integer | boolean | object | array | null
 func opType(_ *Engine, actual any, exists bool, arg any) error {
-	if err := needExists(exists); err != nil {
+	if err := requireExists(exists); err != nil {
 		return err
 	}
 	want, ok := arg.(string)
@@ -104,9 +103,8 @@ func length(v any) (int, bool) {
 	return 0, false
 }
 
-// $count: 3  или  $count: { $gte: 1 }. Работает для массивов, объектов, строк.
 func opCount(e *Engine, actual any, exists bool, arg any) error {
-	if err := needExists(exists); err != nil {
+	if err := requireExists(exists); err != nil {
 		return err
 	}
 	n, ok := length(actual)
@@ -137,9 +135,8 @@ func opEmpty(_ *Engine, actual any, exists bool, arg any) error {
 	return nil
 }
 
-// $contains: подстрока для строки, элемент для массива, ключ для объекта.
 func opContains(_ *Engine, actual any, exists bool, arg any) error {
-	if err := needExists(exists); err != nil {
+	if err := requireExists(exists); err != nil {
 		return err
 	}
 	switch t := actual.(type) {
@@ -173,7 +170,7 @@ func opContains(_ *Engine, actual any, exists bool, arg any) error {
 }
 
 func opRegex(_ *Engine, actual any, exists bool, arg any) error {
-	if err := needExists(exists); err != nil {
+	if err := requireExists(exists); err != nil {
 		return err
 	}
 	pattern, ok := arg.(string)
@@ -199,8 +196,7 @@ func opRegex(_ *Engine, actual any, exists bool, arg any) error {
 	return nil
 }
 
-// compare сравнивает числа с числами и строки со строками.
-func compare(a, b any) (int, error) {
+func compareSameType(a, b any) (int, error) {
 	switch x := a.(type) {
 	case float64:
 		y, ok := b.(float64)
@@ -224,12 +220,12 @@ func compare(a, b any) (int, error) {
 	return 0, fmt.Errorf("cannot compare %s with %s", Format(a), Format(b))
 }
 
-func cmpOp(sign string, ok func(int) bool) Operator {
+func comparisonOp(sign string, ok func(int) bool) Operator {
 	return func(_ *Engine, actual any, exists bool, arg any) error {
-		if err := needExists(exists); err != nil {
+		if err := requireExists(exists); err != nil {
 			return err
 		}
-		c, err := compare(actual, arg)
+		c, err := compareSameType(actual, arg)
 		if err != nil {
 			return err
 		}
@@ -241,7 +237,7 @@ func cmpOp(sign string, ok func(int) bool) Operator {
 }
 
 func opOneOf(_ *Engine, actual any, exists bool, arg any) error {
-	if err := needExists(exists); err != nil {
+	if err := requireExists(exists); err != nil {
 		return err
 	}
 	list, ok := arg.([]any)
@@ -263,12 +259,8 @@ func opNot(e *Engine, actual any, exists bool, arg any) error {
 	return nil
 }
 
-// $each проверяет каждый элемент массива.
-//
-//	$each: { $type: string }                # ожидание к самому элементу
-//	$each: { id: { $exists: true }, price: { $gt: 0 } }  # пути внутри элемента
 func opEach(e *Engine, actual any, exists bool, arg any) error {
-	if err := needExists(exists); err != nil {
+	if err := requireExists(exists); err != nil {
 		return err
 	}
 	list, ok := actual.([]any)

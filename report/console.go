@@ -1,4 +1,3 @@
-// Package report выводит результаты: в консоль и в JUnit XML для CI.
 package report
 
 import (
@@ -13,7 +12,7 @@ import (
 type Console struct {
 	W       io.Writer
 	Color   bool
-	Verbose bool // показывать шаги и у прошедших файлов
+	Verbose bool
 }
 
 func (c Console) paint(code, s string) string {
@@ -28,18 +27,17 @@ func (c Console) red(s string) string   { return c.paint("31", s) }
 func (c Console) gray(s string) string  { return c.paint("90", s) }
 func (c Console) bold(s string) string  { return c.paint("1", s) }
 
-func ms(d time.Duration) string {
+func formatDuration(d time.Duration) string {
 	if d < time.Second {
 		return fmt.Sprintf("%dms", d.Milliseconds())
 	}
 	return d.Round(10 * time.Millisecond).String()
 }
 
-// File печатает результат одного файла.
 func (c Console) File(f runner.FileResult) {
 	if f.Passed() {
 		fmt.Fprintf(c.W, "%s %s %s\n", c.green("✓"), c.bold(f.Name),
-			c.gray(fmt.Sprintf("%s · %d steps · %s", f.Path, len(f.Steps), ms(f.Duration))))
+			c.gray(fmt.Sprintf("%s · %d steps · %s", f.Path, len(f.Steps), formatDuration(f.Duration))))
 		if !c.Verbose {
 			return
 		}
@@ -58,10 +56,10 @@ func (c Console) File(f runner.FileResult) {
 			fmt.Fprintf(c.W, "    %s %s %s\n", c.gray("-"), s.Name, c.gray("(skipped)"))
 		case s.Passed():
 			fmt.Fprintf(c.W, "    %s %s %s\n", c.green("✓"), s.Name,
-				c.gray(fmt.Sprintf("%s %s → %s (%s)", s.Method, s.URL, Outcome(s), timing(s))))
+				c.gray(fmt.Sprintf("%s %s → %s (%s)", s.Method, s.URL, Outcome(s), durationWithAttempts(s))))
 		default:
 			fmt.Fprintf(c.W, "    %s %s %s\n", c.red("✗"), s.Name,
-				fmt.Sprintf("%s %s → %s (%s)", s.Method, s.URL, Outcome(s), timing(s)))
+				fmt.Sprintf("%s %s → %s (%s)", s.Method, s.URL, Outcome(s), durationWithAttempts(s)))
 			for _, e := range s.Errors {
 				fmt.Fprintf(c.W, "        %s\n", c.red(strings.ReplaceAll(e, "\n", "\n        ")))
 			}
@@ -92,7 +90,6 @@ func (c Console) File(f runner.FileResult) {
 	}
 }
 
-// Summary печатает итог.
 func (c Console) Summary(results []runner.FileResult, seed uint64, total time.Duration) {
 	s := runner.Summarize(results)
 	fmt.Fprintln(c.W)
@@ -107,19 +104,20 @@ func (c Console) Summary(results []runner.FileResult, seed uint64, total time.Du
 	if s.Skips > 0 {
 		stepsLine += fmt.Sprintf(", %d skipped", s.Skips)
 	}
-	fmt.Fprintf(c.W, "%s · %s · seed=%d · %s\n", filesLine, stepsLine, seed, ms(total))
+	fmt.Fprintf(c.W, "%s · %s · seed=%d · %s\n", filesLine, stepsLine, seed, formatDuration(total))
 }
 
-// timing — длительность шага и число попыток, если был retry.
-func timing(s runner.StepResult) string {
+func durationWithAttempts(s runner.StepResult) string {
 	if s.Attempts > 1 {
-		return fmt.Sprintf("%s, %d attempts", ms(s.Duration), s.Attempts)
+		return fmt.Sprintf("%s, %d attempts", formatDuration(s.Duration), s.Attempts)
 	}
-	return ms(s.Duration)
+	return formatDuration(s.Duration)
 }
 
-// Outcome — чем закончился шаг: HTTP-статус, код выхода команды или число строк SQL.
 func Outcome(s runner.StepResult) string {
+	if s.IsUse() {
+		return "error"
+	}
 	if s.IsSQL() {
 		if len(s.Errors) > 0 && s.ResponseBody == "" {
 			return "error"

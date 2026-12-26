@@ -1,5 +1,3 @@
-// Package runner выполняет тестовые файлы: шаги внутри файла — по порядку,
-// файлы — параллельно.
 package runner
 
 import (
@@ -24,29 +22,27 @@ import (
 	"github.com/kydyrmyshev/iexpect-go/vars"
 )
 
-const maxBodyBytes = 10 << 20 // 10 MB
+const maxBodyBytes = 10 * 1024 * 1024
 
-// Options — общие настройки прогона.
 type Options struct {
 	BaseURL string
-	Headers map[string]any // заголовки для всех запросов (из конфига)
-	Vars    map[string]any // общие переменные (конфиг + -var), могут содержать ${...}
+	Headers map[string]any
+	Vars    map[string]any
 	Timeout time.Duration
 	Seed    uint64
 	RunID   string
 
-	Client   *http.Client                // nil — создаётся с Timeout
-	Gens     gen.Registry                // nil — gen.Default()
-	Matchers *matcher.Engine             // nil — matcher.New()
-	Env      func(string) (string, bool) // nil — os.LookupEnv
+	Client   *http.Client
+	Gens     gen.Registry
+	Matchers *matcher.Engine
+	Env      func(string) (string, bool)
 
-	// Databases — подключения для sql-шагов по имени.
 	Databases map[string]DB
 }
 
 type Runner struct {
 	opts  Options
-	pools pools
+	pools lazyDBPools
 }
 
 func New(opts Options) *Runner {
@@ -65,15 +61,10 @@ func New(opts Options) *Runner {
 	return &Runner{opts: opts}
 }
 
-// RunAll запускает файлы параллельно (не больше parallel одновременно).
-// Результаты возвращаются в том же порядке, что и files.
 func (r *Runner) RunAll(ctx context.Context, files []*spec.File, parallel int) []FileResult {
 	return r.RunAllFunc(ctx, files, parallel, nil)
 }
 
-// RunAllFunc — как RunAll, но вызывает onDone для каждого файла сразу после
-// его завершения (в порядке завершения). Вызовы onDone не пересекаются,
-// поэтому внутри можно печатать без своей синхронизации.
 func (r *Runner) RunAllFunc(ctx context.Context, files []*spec.File, parallel int, onDone func(FileResult)) []FileResult {
 	if parallel < 1 {
 		parallel = 1
@@ -102,24 +93,18 @@ func (r *Runner) RunAllFunc(ctx context.Context, files []*spec.File, parallel in
 	return results
 }
 
-// rngFor даёт каждому файлу свой генератор, зависящий от seed и пути файла.
-// Так данные воспроизводимы при том же seed, независимо от порядка
-// параллельного выполнения.
-func (r *Runner) rngFor(f *spec.File) *rand.Rand {
+func (r *Runner) randSeededByFile(f *spec.File) *rand.Rand {
 	h := fnv.New64a()
 	h.Write([]byte(f.Path + "\x00" + f.Name))
 	return rand.New(rand.NewPCG(r.opts.Seed, h.Sum64()))
 }
 
-// RunFile выполняет один файл.
-// Результат именованный: иначе defer менял бы локальную копию, а наружу
-// уходил бы Duration = 0.
 func (r *Runner) RunFile(ctx context.Context, f *spec.File) (res FileResult) {
 	start := time.Now()
 	res = FileResult{Name: f.Name, Path: f.Path}
 	defer func() { res.Duration = time.Since(start) }()
 
-	vc := vars.New(r.opts.Gens, r.rngFor(f))
+	vc := vars.New(r.opts.Gens, r.randSeededByFile(f))
 	if r.opts.Env != nil {
 		vc.Env = r.opts.Env
 	}
@@ -128,8 +113,6 @@ func (r *Runner) RunFile(ctx context.Context, f *spec.File) (res FileResult) {
 		"seed": float64(r.opts.Seed),
 	})
 
-	// Общие переменные и переменные файла вычисляются вместе,
-	// файл может переопределить общие.
 	all := map[string]any{}
 	for k, v := range r.opts.Vars {
 		all[k] = v
@@ -137,72 +120,55 @@ func (r *Runner) RunFile(ctx context.Context, f *spec.File) (res FileResult) {
 	for k, v := range f.Vars {
 		all[k] = v
 	}
+	for _, p := range f.Params {
+		if _, ok := all[p]; !ok {
+			res.Err = fmt.Errorf("params.%s is not set: pass it via use/with or -var %s=...", p, p)
+			return res
+		}
+	}
 	if err := vc.Define(all); err != nil {
 		res.Err = err
 		return res
 	}
 
-	failed := false
-	for i := range f.Steps {
-		step := &f.Steps[i]
-		name := step.Name
-		if name == "" {
-			name = fmt.Sprintf("step %d", i+1)
-		}
-		if failed && !step.Always {
-			method := step.Request.Method
-			switch {
-			case step.Exec != nil:
-				method = "EXEC"
-			case step.SQL != nil:
-				method = "SQL"
-			}
-			res.Steps = append(res.Steps, StepResult{Name: name, Method: method, Skipped: true})
-			continue
-		}
-		sr := r.runWithRetry(ctx, vc, step)
-		sr.Name = name
-		res.Steps = append(res.Steps, sr)
-		if len(sr.Errors) > 0 {
-			// Следующие шаги обычно зависят от capture этого шага — пропускаем.
-			failed = true
+	fr := &fileExecution{r: r, res: &res, evaluatedCommonVars: map[string]any{}}
+	for k := range r.opts.Vars {
+		if _, overridden := f.Vars[k]; !overridden {
+			fr.evaluatedCommonVars[k] = vc.Vars[k]
 		}
 	}
+	fr.runSteps(ctx, vc, f, "", false)
+	fr.runDeferredCleanups(ctx)
 	return res
 }
 
-// runOnce выполняет шаг один раз — HTTP, exec или sql.
-func (r *Runner) runOnce(ctx context.Context, vc *vars.Context, step *spec.Step) StepResult {
+func (r *Runner) runStepOnce(ctx context.Context, vc *vars.Context, step *spec.Step) StepResult {
 	switch {
 	case step.Exec != nil:
 		return r.runExec(ctx, vc, step)
 	case step.SQL != nil:
 		return r.runSQL(ctx, vc, step)
 	default:
-		return r.runStep(ctx, vc, step)
+		return r.runHTTPStep(ctx, vc, step)
 	}
 }
 
-// DefaultRetryInterval — пауза между попытками, если не задан retry.interval.
 const DefaultRetryInterval = 500 * time.Millisecond
 
-// runWithRetry выполняет шаг и, если задан retry, повторяет его, пока проверки
-// не пройдут или не истечёт retry.timeout. capture делается только на успешной
-// попытке, поэтому неудачные попытки переменные не портят.
 func (r *Runner) runWithRetry(ctx context.Context, vc *vars.Context, step *spec.Step) StepResult {
 	start := time.Now()
-	sr := r.runOnce(ctx, vc, step)
+	sr := r.runStepOnce(ctx, vc, step)
 	sr.Attempts = 1
 	if step.Retry == nil || sr.Passed() {
 		return sr
 	}
 
-	timeout, err := durationVar(vc, step.Retry.Timeout, 0)
+	timeout, err := interpolateDuration(vc, step.Retry.Timeout, 0)
 	if err != nil {
 		sr.fail("retry.timeout: %v", err)
 		return sr
 	}
-	interval, err := durationVar(vc, step.Retry.Interval, DefaultRetryInterval)
+	interval, err := interpolateDuration(vc, step.Retry.Interval, DefaultRetryInterval)
 	if err != nil {
 		sr.fail("retry.interval: %v", err)
 		return sr
@@ -218,7 +184,7 @@ func (r *Runner) runWithRetry(ctx context.Context, vc *vars.Context, step *spec.
 		case <-time.After(interval):
 		}
 		attempts++
-		sr = r.runOnce(ctx, vc, step)
+		sr = r.runStepOnce(ctx, vc, step)
 		if sr.Passed() {
 			break
 		}
@@ -231,8 +197,7 @@ func (r *Runner) runWithRetry(ctx context.Context, vc *vars.Context, step *spec.
 	return sr
 }
 
-// durationVar разбирает длительность с подстановкой ${...}; пустая — def.
-func durationVar(vc *vars.Context, v string, def time.Duration) (time.Duration, error) {
+func interpolateDuration(vc *vars.Context, v string, def time.Duration) (time.Duration, error) {
 	if v == "" {
 		return def, nil
 	}
@@ -243,115 +208,136 @@ func durationVar(vc *vars.Context, v string, def time.Duration) (time.Duration, 
 	return time.ParseDuration(s)
 }
 
-func (r *Runner) runStep(ctx context.Context, vc *vars.Context, step *spec.Step) (sr StepResult) {
+func (r *Runner) runHTTPStep(ctx context.Context, vc *vars.Context, step *spec.Step) (sr StepResult) {
 	sr.Method = step.Request.Method
-	fail := func(format string, args ...any) StepResult {
-		sr.Errors = append(sr.Errors, fmt.Sprintf(format, args...))
+
+	req, err := r.buildHTTPRequest(ctx, vc, step.Request, &sr)
+	if err != nil {
+		sr.fail("%v", err)
 		return sr
 	}
 
-	// --- Строим запрос ---
-	path, err := vc.Text(step.Request.Path)
+	resp, respBody, err := r.sendHTTPRequest(req, &sr)
 	if err != nil {
-		return fail("request.path: %v", err)
+		sr.fail("%v", err)
+		return sr
 	}
-	u, err := r.buildURL(path)
+
+	if want := step.Expect.Status; want != nil && *want != resp.StatusCode {
+		sr.fail("status: expected %d, got %d", *want, resp.StatusCode)
+	}
+	r.checkMaxTime(vc, step.Expect, &sr)
+	r.checkResponseHeaders(vc, step.Expect.Headers, resp.Header, &sr)
+	r.checkBodyAndCapture(vc, step, respBody, &sr)
+	return sr
+}
+
+func (r *Runner) buildHTTPRequest(ctx context.Context, vc *vars.Context, request spec.Request, sr *StepResult) (*http.Request, error) {
+	u, err := r.interpolateURL(vc, request)
 	if err != nil {
-		return fail("request.path: %v", err)
-	}
-	if len(step.Request.Query) > 0 {
-		q := u.Query()
-		for _, k := range sortedKeys(step.Request.Query) {
-			v, err := vc.Interpolate(step.Request.Query[k])
-			if err != nil {
-				return fail("request.query.%s: %v", k, err)
-			}
-			q.Set(k, vars.ToText(v))
-		}
-		u.RawQuery = q.Encode()
+		return nil, err
 	}
 	sr.URL = u.String()
 
 	var body io.Reader
 	isJSON := false
-	if step.Request.Body != nil {
-		b, err := vc.Interpolate(step.Request.Body)
-		if err != nil {
-			return fail("request.body: %v", err)
-		}
+	if request.Body != nil {
 		var raw []byte
-		if s, ok := b.(string); ok {
-			raw = []byte(s)
-		} else {
-			raw, err = json.Marshal(b)
-			if err != nil {
-				return fail("request.body: %v", err)
-			}
-			isJSON = true
+		raw, isJSON, err = encodeTextOrJSON(vc, request.Body)
+		if err != nil {
+			return nil, fmt.Errorf("request.body: %w", err)
 		}
 		sr.RequestBody = string(raw)
 		body = bytes.NewReader(raw)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, step.Request.Method, sr.URL, body)
+	req, err := http.NewRequestWithContext(ctx, request.Method, sr.URL, body)
 	if err != nil {
-		return fail("build request: %v", err)
+		return nil, fmt.Errorf("build request: %w", err)
 	}
 	if isJSON {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	for _, hs := range []map[string]any{r.opts.Headers, step.Request.Headers} {
-		for _, k := range sortedKeys(hs) {
-			v, err := vc.Interpolate(hs[k])
+	for _, headers := range []map[string]any{r.opts.Headers, request.Headers} {
+		for _, k := range sortedKeys(headers) {
+			v, err := vc.Interpolate(headers[k])
 			if err != nil {
-				return fail("header %s: %v", k, err)
+				return nil, fmt.Errorf("header %s: %w", k, err)
 			}
 			req.Header.Set(k, vars.ToText(v))
 		}
 	}
+	return req, nil
+}
 
-	// --- Отправляем ---
+func (r *Runner) interpolateURL(vc *vars.Context, request spec.Request) (*url.URL, error) {
+	path, err := vc.Text(request.Path)
+	if err != nil {
+		return nil, fmt.Errorf("request.path: %w", err)
+	}
+	u, err := r.buildURL(path)
+	if err != nil {
+		return nil, fmt.Errorf("request.path: %w", err)
+	}
+	if len(request.Query) > 0 {
+		q := u.Query()
+		for _, k := range sortedKeys(request.Query) {
+			v, err := vc.Interpolate(request.Query[k])
+			if err != nil {
+				return nil, fmt.Errorf("request.query.%s: %w", k, err)
+			}
+			q.Set(k, vars.ToText(v))
+		}
+		u.RawQuery = q.Encode()
+	}
+	return u, nil
+}
+
+func encodeTextOrJSON(vc *vars.Context, value any) (raw []byte, isJSON bool, err error) {
+	v, err := vc.Interpolate(value)
+	if err != nil {
+		return nil, false, err
+	}
+	if s, ok := v.(string); ok {
+		return []byte(s), false, nil
+	}
+	raw, err = json.Marshal(v)
+	return raw, true, err
+}
+
+func (r *Runner) sendHTTPRequest(req *http.Request, sr *StepResult) (*http.Response, []byte, error) {
 	start := time.Now()
 	resp, err := r.opts.Client.Do(req)
 	if err != nil {
 		sr.Duration = time.Since(start)
-		return fail("request failed: %v", err)
+		return nil, nil, fmt.Errorf("request failed: %w", err)
 	}
 	defer resp.Body.Close()
-	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes))
 	sr.Duration = time.Since(start)
 	sr.Status = resp.StatusCode
-	sr.ResponseBody = string(respBody)
+	sr.ResponseBody = string(body)
 	if err != nil {
-		return fail("read response: %v", err)
+		return nil, nil, fmt.Errorf("read response: %w", err)
 	}
+	return resp, body, nil
+}
 
-	// --- Проверки ---
-	exp := step.Expect
-	if exp.Status != nil && *exp.Status != resp.StatusCode {
-		fail("status: expected %d, got %d", *exp.Status, resp.StatusCode)
-	}
-
-	r.checkMaxTime(vc, exp, &sr)
-
-	for _, name := range sortedKeys(exp.Headers) {
-		expected, err := vc.Interpolate(exp.Headers[name])
+func (r *Runner) checkResponseHeaders(vc *vars.Context, expectedHeaders map[string]any, actual http.Header, sr *StepResult) {
+	for _, name := range sortedKeys(expectedHeaders) {
+		expected, err := vc.Interpolate(expectedHeaders[name])
 		if err != nil {
-			fail("header %s: %v", name, err)
+			sr.fail("header %s: %v", name, err)
 			continue
 		}
-		// Заголовки — всегда строки, поэтому "Content-Length: 12" сравниваем как текст.
 		if !matcher.IsOps(expected) && expected != nil {
 			expected = vars.ToText(expected)
 		}
-		_, present := resp.Header[http.CanonicalHeaderKey(name)]
-		if err := r.opts.Matchers.Match(resp.Header.Get(name), present, expected); err != nil {
-			fail("header %s: %v", name, indent(err))
+		_, present := actual[http.CanonicalHeaderKey(name)]
+		if err := r.opts.Matchers.Match(actual.Get(name), present, expected); err != nil {
+			sr.fail("header %s: %v", name, indentMultilineError(err))
 		}
 	}
-
-	r.checkBodyAndCapture(vc, step, respBody, &sr)
-	return sr
 }
 
 func (r *Runner) checkMaxTime(vc *vars.Context, exp spec.Expect, sr *StepResult) {
@@ -371,25 +357,21 @@ func (r *Runner) checkMaxTime(vc *vars.Context, exp spec.Expect, sr *StepResult)
 	}
 }
 
-// checkBodyAndCapture проверяет expect.body и делает capture по телу ответа
-// (у exec-шага — по stdout). Общая часть для HTTP и exec.
 func (r *Runner) checkBodyAndCapture(vc *vars.Context, step *spec.Step, raw []byte, sr *StepResult) {
-	// Тело разбираем, только если оно нужно для проверок или capture.
 	var doc any
 	bodyIsJSON := false
 	if len(step.Expect.Body) > 0 || len(step.Capture) > 0 {
 		if json.Unmarshal(raw, &doc) == nil {
 			bodyIsJSON = true
 		} else {
-			doc = string(raw) // не JSON — доступен только как "$"
+			nonJSONText := string(raw)
+			doc = nonJSONText
 		}
 	}
-	r.checkDoc(vc, step, doc, bodyIsJSON, sr)
+	r.checkDocumentAndCapture(vc, step, doc, bodyIsJSON, sr)
 }
 
-// checkDoc проверяет expect.body и делает capture по готовому документу
-// (разобранное тело ответа, stdout или результат SQL).
-func (r *Runner) checkDoc(vc *vars.Context, step *spec.Step, doc any, bodyIsJSON bool, sr *StepResult) {
+func (r *Runner) checkDocumentAndCapture(vc *vars.Context, step *spec.Step, doc any, bodyIsJSON bool, sr *StepResult) {
 	exp := step.Expect
 
 	for _, path := range sortedKeys(exp.Body) {
@@ -404,12 +386,12 @@ func (r *Runner) checkDoc(vc *vars.Context, step *spec.Step, doc any, bodyIsJSON
 		}
 		actual, found := jsonpath.Get(doc, path)
 		if err := r.opts.Matchers.Match(actual, found, expected); err != nil {
-			sr.fail("body[%q]: %v", path, indent(err))
+			sr.fail("body[%q]: %v", path, indentMultilineError(err))
 		}
 	}
 
-	// Capture делаем, только если проверки прошли — иначе данные недостоверны.
-	if len(sr.Errors) == 0 {
+	allChecksPassed := len(sr.Errors) == 0
+	if allChecksPassed {
 		for _, name := range sortedStrKeys(step.Capture) {
 			path := step.Capture[name]
 			v, found := jsonpath.Get(doc, path)
@@ -435,8 +417,7 @@ func (r *Runner) buildURL(path string) (*url.URL, error) {
 	return url.Parse(strings.TrimRight(r.opts.BaseURL, "/") + path)
 }
 
-// indent делает многострочные ошибки (errors.Join) читаемыми в отчёте.
-func indent(err error) string {
+func indentMultilineError(err error) string {
 	return strings.ReplaceAll(err.Error(), "\n", "\n    ")
 }
 

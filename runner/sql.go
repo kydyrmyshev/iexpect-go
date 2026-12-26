@@ -12,21 +12,21 @@ import (
 	"time"
 
 	"github.com/go-sql-driver/mysql"
-	_ "github.com/jackc/pgx/v5/stdlib"      // драйвер "pgx" для database/sql
-	mssql "github.com/microsoft/go-mssqldb" // и драйвер "sqlserver" для database/sql
+	_ "github.com/jackc/pgx/v5/stdlib"
+	mssql "github.com/microsoft/go-mssqldb"
 
 	"github.com/kydyrmyshev/iexpect-go/spec"
 	"github.com/kydyrmyshev/iexpect-go/vars"
 )
 
-// DB — подключение к базе для sql-шагов. DSN может содержать ${env.X}.
+const maxSQLRows = 10000
+
 type DB struct {
-	Driver string // "postgres", "mysql" или "mssql"
+	Driver string
 	DSN    string
 }
 
-// openDB создаёт пул для драйвера (каноничное имя из config.Drivers).
-func openDB(driver, dsn string) (*sql.DB, error) {
+func openDBPool(driver, dsn string) (*sql.DB, error) {
 	switch driver {
 	case "postgres":
 		return sql.Open("pgx", dsn)
@@ -40,7 +40,7 @@ func openDB(driver, dsn string) (*sql.DB, error) {
 		if err != nil {
 			return nil, err
 		}
-		cfg.ParseTime = true // иначе DATETIME придёт текстом, а не временем
+		cfg.ParseTime = true
 		conn, err := mysql.NewConnector(cfg)
 		if err != nil {
 			return nil, err
@@ -51,14 +51,11 @@ func openDB(driver, dsn string) (*sql.DB, error) {
 	}
 }
 
-// pools — открытые подключения, общие для всех файлов прогона.
-// Открываются лениво: если sql-шагов нет, к базе никто не подключается.
-type pools struct {
+type lazyDBPools struct {
 	mu  sync.Mutex
 	dbs map[string]*sql.DB
 }
 
-// Close закрывает подключения к базам. Вызывать в конце прогона.
 func (r *Runner) Close() error {
 	r.pools.mu.Lock()
 	defer r.pools.mu.Unlock()
@@ -72,8 +69,7 @@ func (r *Runner) Close() error {
 	return first
 }
 
-// dbFor возвращает пул для базы по имени (пустое имя — единственная база).
-func (r *Runner) dbFor(vc *vars.Context, name string) (*sql.DB, string, error) {
+func (r *Runner) dbPoolFor(vc *vars.Context, name string) (*sql.DB, string, error) {
 	if name == "" {
 		switch len(r.opts.Databases) {
 		case 0:
@@ -100,7 +96,7 @@ func (r *Runner) dbFor(vc *vars.Context, name string) (*sql.DB, string, error) {
 	if err != nil {
 		return nil, name, fmt.Errorf("database %s: dsn: %v", name, err)
 	}
-	db, err := openDB(cfg.Driver, dsn)
+	db, err := openDBPool(cfg.Driver, dsn)
 	if err != nil {
 		return nil, name, fmt.Errorf("database %s: %v", name, err)
 	}
@@ -120,9 +116,6 @@ func dbNames(m map[string]DB) []string {
 	return names
 }
 
-// runSQL выполняет sql-шаг. Результат — документ
-// {"rows": [...], "count": N, "row": первая строка или null},
-// по нему работают expect.body и capture.
 func (r *Runner) runSQL(ctx context.Context, vc *vars.Context, step *spec.Step) (sr StepResult) {
 	sr.Method = "SQL"
 	q := step.SQL
@@ -139,15 +132,15 @@ func (r *Runner) runSQL(ctx context.Context, vc *vars.Context, step *spec.Step) 
 			sr.fail("sql.args[%d]: %v", i, err)
 			return sr
 		}
-		args[i] = sqlArg(v)
+		args[i] = toDriverArg(v)
 	}
 	if len(args) > 0 {
 		raw, _ := json.Marshal(args)
 		sr.RequestBody = string(raw)
 	}
 
-	db, name, err := r.dbFor(vc, q.DB)
-	sr.URL = firstLine(query, 80)
+	db, name, err := r.dbPoolFor(vc, q.DB)
+	sr.URL = firstLinePreview(query, 80)
 	if name != "" {
 		sr.URL = name + ": " + sr.URL
 	}
@@ -178,7 +171,7 @@ func (r *Runner) runSQL(ctx context.Context, vc *vars.Context, step *spec.Step) 
 		return sr
 	}
 	defer rows.Close()
-	list, err := readResult(rows)
+	list, err := readFirstResultSetWithColumns(rows)
 	sr.Duration = time.Since(start)
 	if err != nil {
 		sr.fail("sql: %v", err)
@@ -200,13 +193,11 @@ func (r *Runner) runSQL(ctx context.Context, vc *vars.Context, step *spec.Step) 
 	}
 
 	r.checkMaxTime(vc, step.Expect, &sr)
-	r.checkDoc(vc, step, doc, true, &sr)
+	r.checkDocumentAndCapture(vc, step, doc, true, &sr)
 	return sr
 }
 
-// sqlArg приводит значение из теста к типу для драйвера: целые float64 -> int64
-// (иначе "$1 = 42" сравнивал бы integer с 42.0), объекты и массивы -> JSON-текст.
-func sqlArg(v any) any {
+func toDriverArg(v any) any {
 	switch t := v.(type) {
 	case float64:
 		if t == float64(int64(t)) {
@@ -221,10 +212,7 @@ func sqlArg(v any) any {
 	}
 }
 
-// readResult возвращает строки первого набора с колонками: в пакете
-// "INSERT …; SELECT …" у INSERT колонок нет. Остальные наборы дочитываются,
-// чтобы не потерять ошибки следующих команд пакета.
-func readResult(rows *sql.Rows) ([]map[string]any, error) {
+func readFirstResultSetWithColumns(rows *sql.Rows) ([]map[string]any, error) {
 	out := []map[string]any{}
 	found := false
 	for {
@@ -246,7 +234,6 @@ func readResult(rows *sql.Rows) ([]map[string]any, error) {
 	}
 }
 
-// readRows читает все строки в []map[колонка]значение с JSON-совместимыми типами.
 func readRows(rows *sql.Rows) ([]map[string]any, error) {
 	cols, err := rows.ColumnTypes()
 	if err != nil {
@@ -264,19 +251,17 @@ func readRows(rows *sql.Rows) ([]map[string]any, error) {
 		}
 		m := make(map[string]any, len(cols))
 		for i, c := range cols {
-			m[c.Name()] = sqlValue(vals[i], c.DatabaseTypeName())
+			m[c.Name()] = toJSONCompatible(vals[i], c.DatabaseTypeName())
 		}
 		out = append(out, m)
-		if len(out) > 10000 {
-			return nil, fmt.Errorf("query returned more than 10000 rows, add WHERE/LIMIT")
+		if len(out) > maxSQLRows {
+			return nil, fmt.Errorf("query returned more than %d rows, add WHERE/LIMIT", maxSQLRows)
 		}
 	}
 	return out, rows.Err()
 }
 
-// sqlValue приводит значение из базы к типам, как у JSON-ответа API:
-// числа -> float64, NUMERIC -> число, JSON/JSONB -> объект, время -> RFC3339.
-func sqlValue(v any, dbType string) any {
+func toJSONCompatible(v any, dbType string) any {
 	dbType = strings.ToUpper(dbType)
 	switch t := v.(type) {
 	case nil:
@@ -288,10 +273,11 @@ func sqlValue(v any, dbType string) any {
 	case int16:
 		return float64(t)
 	case float32:
-		return widen(t)
+		return float32ToDecimalEqualFloat64(t)
 	case float64:
-		if dbType == "REAL" || dbType == "FLOAT4" { // драйверы MS SQL и Postgres уже расширили float32
-			return widen(float32(t))
+		driverWidenedFloat32 := dbType == "REAL" || dbType == "FLOAT4"
+		if driverWidenedFloat32 {
+			return float32ToDecimalEqualFloat64(float32(t))
 		}
 		return t
 	case bool:
@@ -300,50 +286,67 @@ func sqlValue(v any, dbType string) any {
 		switch dbType {
 		case "DATE":
 			return t.Format("2006-01-02")
-		case "TIME": // MS SQL
+		case "TIME":
 			return t.Format("15:04:05.999999999")
 		}
 		return t.Format(time.RFC3339Nano)
 	case []byte:
 		switch dbType {
-		case "UNIQUEIDENTIFIER": // MS SQL хранит первые три группы в обратном порядке байт
-			var id mssql.UniqueIdentifier
-			if id.Scan(t) == nil {
-				return strings.ToLower(id.String())
+		case "UNIQUEIDENTIFIER":
+			if id, ok := mssqlGUIDToText(t); ok {
+				return id
 			}
-		case "BIT": // MySQL: BIT(n) — до 8 байт, старший первым
-			var n uint64
-			for _, b := range t {
-				n = n<<8 | uint64(b)
-			}
-			return float64(n)
+		case "BIT":
+			return mysqlBigEndianBitsToNumber(t)
 		}
-		return sqlText(string(t), dbType)
+		return parseTextByDBType(string(t), dbType)
 	case string:
-		return sqlText(t, dbType)
-	case [16]byte: // uuid
-		return fmt.Sprintf("%x-%x-%x-%x-%x", t[0:4], t[4:6], t[6:8], t[8:10], t[10:16])
+		return parseTextByDBType(t, dbType)
+	case [16]byte:
+		return uuidToText(t)
 	default:
-		// Остальное (массивы, интервалы…) — через JSON, чтобы можно было сравнивать.
-		raw, err := json.Marshal(t)
-		if err != nil {
-			return fmt.Sprint(t)
-		}
-		var out any
-		if json.Unmarshal(raw, &out) != nil {
-			return string(raw)
-		}
-		return out
+		return convertThroughJSON(t)
 	}
 }
 
-// widen переводит float32 в float64 через текст: float64(float32(1.1)) дал бы 1.10000002384.
-func widen(f float32) float64 {
+func mssqlGUIDToText(raw []byte) (string, bool) {
+	var id mssql.UniqueIdentifier
+	if id.Scan(raw) != nil {
+		return "", false
+	}
+	return strings.ToLower(id.String()), true
+}
+
+func mysqlBigEndianBitsToNumber(bits []byte) float64 {
+	var n uint64
+	for _, b := range bits {
+		n = n<<8 | uint64(b)
+	}
+	return float64(n)
+}
+
+func uuidToText(id [16]byte) string {
+	return fmt.Sprintf("%x-%x-%x-%x-%x", id[0:4], id[4:6], id[6:8], id[8:10], id[10:16])
+}
+
+func convertThroughJSON(v any) any {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return fmt.Sprint(v)
+	}
+	var out any
+	if json.Unmarshal(raw, &out) != nil {
+		return string(raw)
+	}
+	return out
+}
+
+func float32ToDecimalEqualFloat64(f float32) float64 {
 	out, _ := strconv.ParseFloat(strconv.FormatFloat(float64(f), 'g', -1, 32), 64)
 	return out
 }
 
-func sqlText(s, dbType string) any {
+func parseTextByDBType(s, dbType string) any {
 	switch dbType {
 	case "JSON", "JSONB":
 		var out any
@@ -358,8 +361,7 @@ func sqlText(s, dbType string) any {
 	return s
 }
 
-// firstLine — первая непустая строка запроса для отчёта, не длиннее n символов.
-func firstLine(s string, n int) string {
+func firstLinePreview(s string, n int) string {
 	s = strings.TrimSpace(s)
 	if i := strings.IndexByte(s, '\n'); i >= 0 {
 		s = strings.TrimSpace(s[:i]) + " …"

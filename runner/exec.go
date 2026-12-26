@@ -3,7 +3,6 @@ package runner
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -15,110 +14,44 @@ import (
 	"github.com/kydyrmyshev/iexpect-go/vars"
 )
 
-// DefaultExecTimeout — таймаут exec-шага, если не задан exec.timeout.
 const DefaultExecTimeout = 60 * time.Second
 
-// runExec запускает команду шага. stdout становится «телом ответа»:
-// по нему работают expect.body и capture. Код выхода сверяется с
-// expect.exitCode (по умолчанию 0).
-//
-// Команде передаются переменные окружения процесса и дополнительно:
-// IEXPECT_BASE_URL, IEXPECT_RUN_ID, IEXPECT_SEED и exec.env.
+const (
+	exitCodeNotFinished    = -1
+	waitForOutputAfterKill = 2 * time.Second
+)
+
 func (r *Runner) runExec(ctx context.Context, vc *vars.Context, step *spec.Step) (sr StepResult) {
 	sr.Method = "EXEC"
-	sr.Status = -1
-	ex := step.Exec
+	sr.Status = exitCodeNotFinished
 
-	// --- Команда ---
-	var argv []string
-	switch c := ex.Cmd.(type) {
-	case string:
-		s, err := vc.Text(c)
-		if err != nil {
-			sr.fail("exec.cmd: %v", err)
-			return sr
-		}
-		argv = []string{"sh", "-c", s}
-		sr.URL = s
-	case []any:
-		for i, a := range c {
-			v, err := vc.Interpolate(a)
-			if err != nil {
-				sr.fail("exec.cmd[%d]: %v", i, err)
-				return sr
-			}
-			argv = append(argv, vars.ToText(v))
-		}
-		sr.URL = displayArgs(argv)
+	argv, err := execArgv(vc, step.Exec.Cmd, &sr)
+	if err != nil {
+		sr.fail("%v", err)
+		return sr
 	}
-
-	timeout := DefaultExecTimeout
-	if ex.Timeout != "" {
-		s, err := vc.Text(ex.Timeout)
-		if err == nil {
-			timeout, err = time.ParseDuration(s)
-		}
-		if err != nil {
-			sr.fail("exec.timeout: %v", err)
-			return sr
-		}
+	timeout, err := interpolateDuration(vc, step.Exec.Timeout, DefaultExecTimeout)
+	if err != nil {
+		sr.fail("exec.timeout: %v", err)
+		return sr
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	// По таймауту убиваем всю группу процессов (sh -c, python и их детей),
-	// а если кто-то всё же держит stdout — не ждём его дольше 2 секунд.
-	killProcessGroup(cmd)
-	cmd.WaitDelay = 2 * time.Second
-
-	if ex.Dir != "" {
-		d, err := vc.Text(ex.Dir)
-		if err != nil {
-			sr.fail("exec.dir: %v", err)
-			return sr
-		}
-		cmd.Dir = d
+	killProcessGroupOnCancel(cmd)
+	cmd.WaitDelay = waitForOutputAfterKill
+	if err := r.configureExecCommand(vc, cmd, step.Exec, &sr); err != nil {
+		sr.fail("%v", err)
+		return sr
 	}
 
-	cmd.Env = append(os.Environ(),
-		"IEXPECT_BASE_URL="+r.opts.BaseURL,
-		"IEXPECT_RUN_ID="+r.opts.RunID,
-		fmt.Sprintf("IEXPECT_SEED=%d", r.opts.Seed),
-	)
-	for _, k := range sortedKeys(ex.Env) {
-		v, err := vc.Interpolate(ex.Env[k])
-		if err != nil {
-			sr.fail("exec.env.%s: %v", k, err)
-			return sr
-		}
-		cmd.Env = append(cmd.Env, k+"="+vars.ToText(v))
-	}
-
-	if ex.Stdin != nil {
-		in, err := vc.Interpolate(ex.Stdin)
-		if err != nil {
-			sr.fail("exec.stdin: %v", err)
-			return sr
-		}
-		var raw []byte
-		if s, ok := in.(string); ok {
-			raw = []byte(s)
-		} else if raw, err = json.Marshal(in); err != nil {
-			sr.fail("exec.stdin: %v", err)
-			return sr
-		}
-		sr.RequestBody = string(raw)
-		cmd.Stdin = bytes.NewReader(raw)
-	}
-
-	// --- Запуск ---
 	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &limitedWriter{buf: &stdout, max: maxBodyBytes}
-	cmd.Stderr = &limitedWriter{buf: &stderr, max: maxBodyBytes}
+	cmd.Stdout = &truncatingWriter{buf: &stdout, max: maxBodyBytes}
+	cmd.Stderr = &truncatingWriter{buf: &stderr, max: maxBodyBytes}
 
 	start := time.Now()
-	err := cmd.Run()
+	err = cmd.Run()
 	sr.Duration = time.Since(start)
 	sr.ResponseBody = stdout.String()
 	sr.Stderr = stderr.String()
@@ -137,21 +70,81 @@ func (r *Runner) runExec(ctx context.Context, vc *vars.Context, step *spec.Step)
 		sr.Status = 0
 	}
 
-	// --- Проверки ---
-	want := 0
-	if step.Expect.ExitCode != nil {
-		want = *step.Expect.ExitCode
-	}
-	if sr.Status != want {
-		sr.fail("exitCode: expected %d, got %d", want, sr.Status)
-	}
+	checkExitCode(step.Expect, &sr)
 	r.checkMaxTime(vc, step.Expect, &sr)
 	r.checkBodyAndCapture(vc, step, stdout.Bytes(), &sr)
 	return sr
 }
 
-// displayArgs — команда для отчёта; аргументы с пробелами в кавычках.
-func displayArgs(argv []string) string {
+func execArgv(vc *vars.Context, cmd any, sr *StepResult) ([]string, error) {
+	switch c := cmd.(type) {
+	case string:
+		shellCommand, err := vc.Text(c)
+		if err != nil {
+			return nil, fmt.Errorf("exec.cmd: %w", err)
+		}
+		sr.URL = shellCommand
+		return []string{"sh", "-c", shellCommand}, nil
+	case []any:
+		argv := make([]string, len(c))
+		for i, a := range c {
+			v, err := vc.Interpolate(a)
+			if err != nil {
+				return nil, fmt.Errorf("exec.cmd[%d]: %w", i, err)
+			}
+			argv[i] = vars.ToText(v)
+		}
+		sr.URL = quoteArgsForReport(argv)
+		return argv, nil
+	default:
+		return nil, errors.New("exec.cmd must be a string or a list")
+	}
+}
+
+func (r *Runner) configureExecCommand(vc *vars.Context, cmd *exec.Cmd, ex *spec.Exec, sr *StepResult) error {
+	if ex.Dir != "" {
+		dir, err := vc.Text(ex.Dir)
+		if err != nil {
+			return fmt.Errorf("exec.dir: %w", err)
+		}
+		cmd.Dir = dir
+	}
+
+	cmd.Env = append(os.Environ(),
+		"IEXPECT_BASE_URL="+r.opts.BaseURL,
+		"IEXPECT_RUN_ID="+r.opts.RunID,
+		fmt.Sprintf("IEXPECT_SEED=%d", r.opts.Seed),
+	)
+	for _, k := range sortedKeys(ex.Env) {
+		v, err := vc.Interpolate(ex.Env[k])
+		if err != nil {
+			return fmt.Errorf("exec.env.%s: %w", k, err)
+		}
+		cmd.Env = append(cmd.Env, k+"="+vars.ToText(v))
+	}
+
+	if ex.Stdin != nil {
+		raw, _, err := encodeTextOrJSON(vc, ex.Stdin)
+		if err != nil {
+			return fmt.Errorf("exec.stdin: %w", err)
+		}
+		sr.RequestBody = string(raw)
+		cmd.Stdin = bytes.NewReader(raw)
+	}
+	return nil
+}
+
+func checkExitCode(expect spec.Expect, sr *StepResult) {
+	want := 0
+	if expect.ExitCode != nil {
+		want = *expect.ExitCode
+	}
+	if sr.Status != want {
+		sr.fail("exitCode: expected %d, got %d", want, sr.Status)
+	}
+}
+
+func quoteArgsForReport(argv []string) string {
 	parts := make([]string, len(argv))
 	for i, a := range argv {
 		if a == "" || strings.ContainsAny(a, " \t\"'") {
@@ -162,14 +155,12 @@ func displayArgs(argv []string) string {
 	return strings.Join(parts, " ")
 }
 
-// limitedWriter пишет не больше max байт, остальное молча отбрасывает,
-// чтобы болтливый скрипт не съел память.
-type limitedWriter struct {
+type truncatingWriter struct {
 	buf *bytes.Buffer
 	max int
 }
 
-func (w *limitedWriter) Write(p []byte) (int, error) {
+func (w *truncatingWriter) Write(p []byte) (int, error) {
 	if room := w.max - w.buf.Len(); room > 0 {
 		if len(p) > room {
 			w.buf.Write(p[:room])

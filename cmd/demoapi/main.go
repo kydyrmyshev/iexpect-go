@@ -1,4 +1,3 @@
-// demoapi — тестовое API для примеров: go run ./cmd/demoapi
 package main
 
 import (

@@ -1,11 +1,3 @@
-// Package jsonpath достаёт значения из разобранного JSON по простому пути.
-//
-// Синтаксис:
-//
-//	data.items.0.name     — ключи и индексы через точку
-//	data.items[0].name    — то же самое
-//	data.items.-1         — последний элемент
-//	"" или "$"            — весь документ
 package jsonpath
 
 import (
@@ -13,8 +5,6 @@ import (
 	"strings"
 )
 
-// Get возвращает значение по пути и признак, что оно найдено.
-// Значение null считается найденным (found=true, value=nil).
 func Get(doc any, path string) (any, bool) {
 	cur := doc
 	for _, seg := range Split(path) {
@@ -44,7 +34,6 @@ func Get(doc any, path string) (any, bool) {
 	return cur, true
 }
 
-// Split разбивает путь на сегменты: "a.b[0].c" -> [a b 0 c].
 func Split(path string) []string {
 	path = strings.TrimSpace(path)
 	path = strings.TrimPrefix(path, "$")

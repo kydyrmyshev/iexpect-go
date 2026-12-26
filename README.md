@@ -29,15 +29,15 @@ cd examples
 
 ```bash
 go install github.com/kydyrmyshev/iexpect-go/cmd/iexpect@latest    # последняя версия
-go install github.com/kydyrmyshev/iexpect-go/cmd/iexpect@v0.5.0    # конкретная версия
-iexpect version                                                   # iexpect v0.5.0
+go install github.com/kydyrmyshev/iexpect-go/cmd/iexpect@v0.6.0    # конкретная версия
+iexpect version                                                   # iexpect v0.6.0
 ```
 
 Бинарник попадёт в `$(go env GOPATH)/bin`. Из клона: `go install ./cmd/iexpect`.
 Без Go — через Docker, см. [Docker-образ и шаблон для тестов](#docker-образ-и-шаблон-для-тестов).
 
 `iexpect version` показывает версию, подставленную при сборке (`make build VERSION=…`, Docker-образ),
-иначе — версию модуля Go (`go install …@v0.5.0`), а для локальной сборки — версию из git (`v0.0.0-…+dirty`).
+иначе — версию модуля Go (`go install …@v0.6.0`), а для локальной сборки — версию из git (`v0.0.0-…+dirty`).
 
 ## Команды
 
@@ -105,7 +105,83 @@ steps:
 
 Тот же формат в JSON — файлы `.json` (см. `examples/tests/health.json`).
 
+Имена файлов и папок на `_` при обходе папок пропускаются: это заготовки для [`use`](#переиспользование-тестов-use).
+
 Опечатки в ключах (`stauts`, `expct`) — ошибка загрузки, а не молча пропущенная проверка.
+
+## Переиспользование тестов (`use`)
+
+Любой тестовый файл можно целиком подключить как шаг другого теста. Для поста нужен пользователь, для публикации
+нужен пост: каждый файл описывает только своё, а остальное подключает.
+
+```yaml
+# tests/users/create.yaml — обычный тест
+name: Create user
+vars:
+  name: ${fake.fio(ru)}
+  email: ${fake.email}
+steps:
+  - name: create
+    request: { method: POST, path: /users, body: { name: "${name}", email: "${email}" } }
+    expect: { status: 201 }
+    capture: { userId: data.id }
+  - name: delete
+    always: true
+    request: { method: DELETE, path: "/users/${userId}" }
+```
+
+```yaml
+# tests/posts/create.yaml
+name: Create post
+vars: { title: My first post }
+steps:
+  - use: ../users/create.yaml          # дальше доступен ${userId}
+  - name: create
+    request: { method: POST, path: /posts, body: { userId: "${userId}", title: "${title}" } }
+    expect: { status: 201 }
+    capture: { postId: data.id }
+```
+
+```yaml
+# tests/posts/publish.yaml
+name: Publish post
+steps:
+  - use: create.yaml                   # создаст пользователя и пост: ${userId}, ${postId}
+    with: { title: Breaking news }     # необязательно: перекрывает vars подключённого файла
+  - name: publish
+    request: { method: POST, path: "/posts/${postId}/publish" }
+    expect: { status: 200 }
+```
+
+- **Путь** — от папки файла, в котором написан `use`; `${...}` в нём нельзя.
+- **Файл выполняется целиком**, с проверками. Если он упал, остальные шаги теста пропускаются. В отчёте его шаги видны как
+  `Create post › Create user › create`. Каждое подключение создаёт свои данные, тесты друг от друга не зависят.
+- **Что доступно после `use`:** всё, что файл сохранил через `capture` (кроме `always`-шагов), в том числе из его собственных `use`.
+  Если указать `capture` в самом `use`-шаге, будет доступно только перечисленное; брать можно любые переменные файла, включая `vars`.
+  Так один файл подключают дважды:
+
+  ```yaml
+  - use: ../users/create.yaml
+  - name: second user
+    use: ../users/create.yaml
+    capture: { secondUserId: userId, secondUserEmail: email }
+  ```
+- **Переменные изолированы:** подключённый файл видит конфиг, свои `vars` и `with`, но не переменные теста — их передают через `with`.
+  Ключ `with`, которого нет в `vars` или `params` файла, — ошибка загрузки.
+- **Уборка:** `always`-шаги подключённого файла выполняются в самом конце теста, даже если он упал;
+  последним подключён — первым убран. До этого момента данные можно использовать.
+- **Заготовки:** подключаемый файл запускается и как самостоятельный тест. Если это не нужно, назовите файл или папку с `_`
+  (`_shared/user.yaml`). Обязательные параметры перечисляются в `params`:
+
+  ```yaml
+  # tests/_shared/post.yaml
+  params: [userId]                   # use без with.userId — ошибка загрузки
+  vars: { title: My first post }
+  steps: [...]
+  ```
+- В `use`-шаге можно писать только `name`, `use`, `with`, `capture`, `always`.
+
+Рабочий пример — `examples/tests/posts/`.
 
 ## Скрипты: подготовка данных (`exec`)
 
@@ -386,7 +462,7 @@ vars/               ${...}: переменные, env, генераторы
 gen/                генераторы данных (карты, телефоны, ФИО…)
 jsonpath/           пути вида data.items.0.name
 matcher/            сравнение и операторы $...
-runner/             выполнение шагов и файлов (exec.go — запуск команд, sql.go — запросы к базе, retry)
+runner/             выполнение шагов и файлов (exec.go — запуск команд, sql.go — запросы к базе, use.go — подключение файлов, retry)
 report/             консоль и JUnit XML
 internal/demoapi/   обработчики тестового API
 examples/           конфиг и примеры тестов (tests/ — зелёные, failing/ — как выглядит падение)
@@ -401,15 +477,15 @@ Dockerfile          образ xpat23/iexpect: сборка Go + python:3.13-alp
 Makefile, compose, тонкий Dockerfile для своих pip-пакетов, примеры тестов. Пользователь копирует шаблон один раз,
 а обновляется, меняя `IEXPECT_VERSION` в своём Makefile.
 
-Текущая версия — **v0.5.0**.
+Текущая версия — **v0.6.0**.
 
 Выпуск новой версии:
 
 ```bash
 make image VERSION=dev           # 1. локальная сборка под текущую платформу — проверить
 git commit -am "..." && git push # 2. изменения — в kydyrmyshev/iexpect-go
-make release VERSION=v0.5.1      # 3. go test, сборка amd64+arm64, push тегов образа v0.5.1 и latest (нужен docker login)
-git tag -a v0.5.1 -m "iexpect v0.5.1" && git push origin v0.5.1   # 4. git-тег = версия образа (для go install)
+make release VERSION=v0.6.1      # 3. go test, сборка amd64+arm64, push тегов образа v0.6.1 и latest (нужен docker login)
+git tag -a v0.6.1 -m "iexpect v0.6.1" && git push origin v0.6.1   # 4. git-тег = версия образа (для go install)
 ```
 
 5. В шаблоне `../iexpect`: поменять `IEXPECT_VERSION` в `Makefile` (и в примерах README), проверить `make test`,
@@ -425,6 +501,7 @@ git tag -a v0.5.1 -m "iexpect v0.5.1" && git push origin v0.5.1   # 4. git-те�
 
 | версия | что нового |
 |---|---|
+| v0.6.0 | `use`: любой тестовый файл можно целиком подключить как шаг другого теста (`with`, `params`, уборка в конце); файлы и папки на `_` пропускаются при обходе папок |
 | v0.5.0 | драйверы MySQL/MariaDB и MS SQL Server для `sql`-шагов; `real` в PostgreSQL приходит без хвоста (`1.1`, а не `1.100000023841858`) |
 | v0.4.1 | исправлен вывод sql-шага без выбранной базы |
 | v0.4.0 | `sql`-шаги (PostgreSQL), `databases` в конфиге, `retry` для любых шагов |
@@ -441,7 +518,7 @@ make vet                         # go vet ./...
 make build                       # bin/iexpect и bin/demoapi под текущую систему
 make demo                        # demoapi + examples/tests (PORT=18080 по умолчанию)
 make image                       # Docker-образ xpat23/iexpect:dev под текущую платформу
-make release VERSION=v0.5.1      # публикация образа в Docker Hub (amd64 + arm64)
+make release VERSION=v0.6.1      # публикация образа в Docker Hub (amd64 + arm64)
 make clean
 ```
 
